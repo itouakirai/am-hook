@@ -71,7 +71,7 @@ Paths under `web/` are served at `/assets/<same path>`, so a URL in the browser'
 | AAC-LC songs without a master (Widevine) | `wrapper.js` (`songMaster`), `media/` | `src/handlers.rs` (`/mv/webplayback`, `/mv/license`), `crates/am-media` (`widevine.rs`) |
 | ALAC end-tag repair and ALAC check | `alac-check.mjs`, `views/alac-check-dialog.mjs`, `flac/` | `crates/am-alac`, `crates/am-flac-wasm` (`analysis.rs`) |
 | ALAC-to-FLAC and EC-3 PCM fallbacks | `flac/`, `ec3/`, engines in `player/player.js` | `crates/am-flac-wasm` |
-| Dolby Atmos object rendering (JOC) | `joc/` (worker, worklet, scene, HRTF), `JocEngine` / `JocLiveEngine` in `player/player.js` | `crates/joc-core`, `crates/joc-wasm` |
+| Dolby Atmos object rendering (JOC) | `joc/` (worker, worklet, scene, Galaxy Buds head tracking `galaxy-buds.mjs`, HRTF), `JocEngine` / `JocLiveEngine` in `player/player.js` | `crates/joc-core`, `crates/joc-wasm` |
 | AutoMix and crossfades | `player/automix.js` (planning), `Mixer` / `Voice` in `player/player.js` | — |
 | Music videos | `mv/` (playlists, engine, captions), `views/mv.mjs`, `media/` | `src/handlers.rs` (`/parse/mv*`, `/mv/*`), `crates/am-media` (PlayReady, CENC/CBCS, mux, defrag, captions) |
 | For You (Home) | `views/browse.mjs` (`for-you` page, `renderReco`, `posterCard`), `station.mjs` (`recommendations`), entry brick `views/categories.mjs` (`forYouBrick`) | `src/amp.rs` (`station_recommendation*`), `serverless/core.mjs` |

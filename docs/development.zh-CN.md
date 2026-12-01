@@ -59,6 +59,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `throttle.mjs` | wrapper-lite 限流（429）时 `wrapper.js` 与真实下载调度的退避 |
 | `player_*.cjs` | 播放器：封面、缓冲窗口、播放模式选择、PCM 重试 |
 | `mv_hls.cjs`、`mv_captions.cjs` | MV 清单（链接、变体、密钥轮换、字节范围）与 CEA-608 字幕 |
+| `galaxy_buds.mjs` | Galaxy Buds 头部跟踪：成帧与 CRC、断包与坏包、四元数 → yaw / pitch / roll、回正、每种型号只请求一个蓝牙服务 |
 
 </details>
 
@@ -74,6 +75,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `mv_ui.cjs` | MV 页：视口、语言、主题、键盘选择、推荐音轨、加载错误、post 页 |
 | `library_ui.cjs` | 资料库与歌单：添加、歌单、排序、刷新后保留、导出 / 导入与文件校验、喜爱、文件夹与拖放、数据库升级 |
 | `station_ui.cjs` | 广播与电台页：导航位置、直播货架与「你的电台」、首次填写 media-user-token、接下来的几首与续取、单集与直播的布局、设置中心 |
+| `head_trackers.cjs` | 声场的头部跟踪（不需要耳机）：选型号与请求的服务、出错提示、回正、跟踪时停用其他转头方式、关掉声场或标签页在后台时朝向直接交给播放器、重新打开沿用连接 |
 | `wrapper_local.cjs` | 本地 wrapper-lite 模式：面板校验、带 `Authorization` 的直连请求、限速限并发、歌曲 master 解析、MV master 经 am-hook、只允许本地的部署 |
 
 </details>

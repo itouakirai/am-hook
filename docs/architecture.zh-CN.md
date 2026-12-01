@@ -71,7 +71,7 @@ box 处理：FairPlay 元数据 box（`sinf`、`senc`、`saiz`、`saio`、`pssh`
 | 没有 master 的 AAC-LC 歌曲（Widevine） | `wrapper.js`（`songMaster`）、`media/` | `src/handlers.rs`（`/mv/webplayback`、`/mv/license`）、`crates/am-media`（`widevine.rs`） |
 | ALAC 包尾修复与 ALAC 检测 | `alac-check.mjs`、`views/alac-check-dialog.mjs`、`flac/` | `crates/am-alac`、`crates/am-flac-wasm`（`analysis.rs`） |
 | ALAC 转 FLAC 与 EC-3 PCM 回退 | `flac/`、`ec3/`、`player/player.js` 中的引擎 | `crates/am-flac-wasm` |
-| 全景声对象渲染（JOC） | `joc/`（Worker、AudioWorklet、声场界面、HRTF）、`player/player.js` 的 `JocEngine` / `JocLiveEngine` | `crates/joc-core`、`crates/joc-wasm` |
+| 全景声对象渲染（JOC） | `joc/`（Worker、AudioWorklet、声场界面、Galaxy Buds 头部跟踪 `galaxy-buds.mjs`、HRTF）、`player/player.js` 的 `JocEngine` / `JocLiveEngine` | `crates/joc-core`、`crates/joc-wasm` |
 | AutoMix 与交叉淡化 | `player/automix.js`（规划）、`player/player.js` 的 `Mixer` / `Voice` | — |
 | MV | `mv/`（播放列表、引擎、字幕）、`views/mv.mjs`、`media/` | `src/handlers.rs`（`/parse/mv*`、`/mv/*`）、`crates/am-media`（PlayReady、CENC/CBCS、合并、defrag、字幕） |
 | 为你推荐（主页） | `views/browse.mjs`（`for-you` 页面、`renderReco`、`posterCard`）、`station.mjs`（`recommendations`）、入口砖块 `views/categories.mjs`（`forYouBrick`） | `src/amp.rs`（`station_recommendation*`）、`serverless/core.mjs` |

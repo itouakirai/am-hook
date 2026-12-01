@@ -1,12 +1,27 @@
-/* Samsung Galaxy Buds spatial-head tracking over the Web Serial Bluetooth bridge. */
+/**
+ * Galaxy Buds 头部跟踪：经 Web Serial 的蓝牙 RFCOMM 连接耳机，打开 360 音频传感器，把 GRV 四元数换成声场的
+ * yaw / pitch / roll（与 crates/joc-core 的 head_rotation 相同：左转 yaw、抬头 pitch、右耳向下 roll）。
+ * 协议移植自 GalaxyBudsClient（GPL-3.0，与本项目的 AGPL-3.0 兼容）的 SpatialSensorManager / SpatialAudioService：
+ * 包 = 0xFD、2 字节长度（低 10 位）、消息 id、负载、CRC-16/XMODEM（覆盖 id 与负载）、0xDD。
+ */
+
+/** 蓝牙服务：每种型号只请求一个，否则浏览器的选择框里同一副耳机会出现两次 */
 export const BUDS_SERVICES = Object.freeze([
-  '2e73a4ad-332d-41fc-90e2-16bef06523f2', // Buds2 Pro / Buds3 Pro
-  '00001101-0000-1000-8000-00805f9b34fb', // Buds Pro (SPP)
+  '2e73a4ad-332d-41fc-90e2-16bef06523f2', // Buds2 及更新型号的专用 RFCOMM 服务
+  '00001101-0000-1000-8000-00805f9b34fb', // Buds Pro：标准 SPP
 ]);
 
+const SOM = 0xfd;
+const EOM = 0xdd;
 const MSG_SET_SPATIAL = 124;
 const MSG_SPATIAL_DATA = 194;
 const MSG_SPATIAL_CTRL = 195;
+const SPATIAL_GRV = 32;
+const CTRL_ATTACH = 0;
+const CTRL_DETACH = 1;
+const CTRL_KEEP_ALIVE = 4;
+/** 耳机要定期收到保活，否则停止发送传感器数据 */
+const KEEP_ALIVE_MS = 2000;
 
 export function crc16(bytes) {
   let crc = 0;
@@ -23,9 +38,10 @@ export function makePacket(id, payload = []) {
   const size = 1 + payload.length + 2;
   const body = [id, ...payload];
   const crc = crc16(body);
-  return new Uint8Array([0xfd, size & 0xff, (size >> 8) & 3, ...body, crc & 0xff, crc >> 8, 0xdd]);
+  return new Uint8Array([SOM, size & 0xff, (size >> 8) & 3, ...body, crc & 0xff, crc >> 8, EOM]);
 }
 
+/** 四元数按 [x, y, z, w] 排列 */
 function multiply(a, b) {
   return [
     a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
@@ -35,15 +51,14 @@ function multiply(a, b) {
   ];
 }
 
-function inverse(q) {
-  const norm = q.reduce((sum, value) => sum + value * value, 0) || 1;
-  return [-q[0] / norm, -q[1] / norm, -q[2] / norm, q[3] / norm];
-}
+/** 单位四元数的逆（共轭） */
+function conjugate(q) { return [-q[0], -q[1], -q[2], q[3]]; }
 
-function orientation(raw, reference) {
-  let q = multiply(raw, inverse(reference));
-  const norm = Math.hypot(...q) || 1;
-  q = q.map((value) => value / norm);
+/**
+ * 相对朝向 → 声场角度。传感器坐标 Y 朝上，按 Y（转头）、X（点头）、Z（侧倾）的顺序分解，
+ * 对应 ADM 的 Z、X、Y，即 head_rotation 的 yaw → pitch → roll；符号按参考查看器与真机核对过。
+ */
+export function orientation(q) {
   const [x, y, z, w] = q;
   const m13 = 2 * (x * z + y * w);
   const m33 = 1 - 2 * (x * x + y * y);
@@ -52,14 +67,15 @@ function orientation(raw, reference) {
   const m22 = 1 - 2 * (x * x + z * z);
   const m11 = 1 - 2 * (y * y + z * z);
   const m31 = 2 * (x * z - y * w);
-  const pitch = Math.asin(Math.max(-1, Math.min(1, -m23)));
-  const roll = Math.abs(m23) < 0.9999 ? Math.atan2(m21, m22) : 0;
-  const yaw = -(Math.abs(m23) < 0.9999 ? Math.atan2(m13, m33) : Math.atan2(-m31, m11));
-  // Match the reference viewer's default yaw/pitch direction and retain its roll direction.
-  return { yaw: yaw || 0, pitch: pitch ? -pitch : 0, roll: roll || 0 };
+  const gimbal = Math.abs(m23) >= 0.9999;
+  const pitch = Math.asin(Math.max(-1, Math.min(1, m23)));
+  const roll = gimbal ? 0 : Math.atan2(m21, m22);
+  const yaw = -(gimbal ? Math.atan2(-m31, m11) : Math.atan2(m13, m33));
+  // `|| 0` 把 -0 规范成 0
+  return { yaw: yaw || 0, pitch: pitch || 0, roll: roll || 0 };
 }
 
-/** Owns the serial port, protocol stream and head-orientation reference. */
+/** 串口、协议流与朝向参考 */
 export class GalaxyBudsTracker {
   constructor({ onPose = () => {}, onStatus = () => {} } = {}) {
     this.onPose = onPose;
@@ -68,12 +84,19 @@ export class GalaxyBudsTracker {
     this.writer = null;
     this.reader = null;
     this.keepAlive = null;
-    this.rx = [];
-    this.reference = null;
-    this.last = null;
     this.stopping = false;
+    this.reset();
   }
 
+  reset() {
+    this.rx = [];
+    /** 连接后第一个样本（世界系的零点）、最新样本、回正时相对零点的朝向 */
+    this.origin = null;
+    this.last = null;
+    this.reference = null;
+  }
+
+  /** 要在点击事件里直接调用：requestPort 需要用户激活，之前不能有 await */
   async connect(service = BUDS_SERVICES[0]) {
     if (this.port) return;
     if (!navigator.serial) throw new Error('Web Serial is unavailable in this browser');
@@ -84,19 +107,18 @@ export class GalaxyBudsTracker {
     });
     this.port = port;
     try {
+      // RFCOMM 不用波特率，但 open() 要求给一个
       await port.open({ baudRate: 9600 });
       this.writer = port.writable.getWriter();
       this.stopping = false;
-      this.rx = [];
-      this.reference = null;
-      this.last = null;
+      this.reset();
       await this.send(MSG_SET_SPATIAL, [1]);
-      await this.send(MSG_SPATIAL_CTRL, [0]);
-      this.keepAlive = setInterval(() => { this.send(MSG_SPATIAL_CTRL, [4]).catch(() => {}); }, 2000);
+      await this.send(MSG_SPATIAL_CTRL, [CTRL_ATTACH]);
+      this.keepAlive = setInterval(() => { this.send(MSG_SPATIAL_CTRL, [CTRL_KEEP_ALIVE]).catch(() => {}); }, KEEP_ALIVE_MS);
       this.onStatus('connected');
       this.readLoop(port);
     } catch (error) {
-      await this.cleanup();
+      await this.cleanup(port);
       throw error;
     }
   }
@@ -117,41 +139,79 @@ export class GalaxyBudsTracker {
     } catch (error) {
       if (!this.stopping) this.onStatus(`error: ${error.message || error}`);
     } finally {
+      // 耳机断开或读出错：自己收尾（主动断开时 disconnect 负责）
       if (!this.stopping && this.port === port) {
-        await this.cleanup();
+        await this.cleanup(port);
         this.onStatus('disconnected');
       }
     }
   }
 
+  /**
+   * 收到的字节（可能是半个包或好几个包）。0xFD 也会出现在数据里（例如从包中间开始收）：包尾或 CRC 不对时只跳过这一个
+   * 字节往后找，不按它的长度整段丢掉（会连带丢掉后面完好的包）
+   */
   feed(chunk) {
-    for (const byte of chunk) this.rx.push(byte);
-    while (this.rx.length) {
-      const start = this.rx.indexOf(0xfd);
-      if (start < 0) { this.rx.length = 0; return; }
-      if (start) this.rx.splice(0, start);
-      if (this.rx.length < 3) return;
-      const size = ((this.rx[2] << 8) | this.rx[1]) & 0x3ff;
-      const total = 3 + size + 1;
-      if (this.rx.length < total) return;
-      const packet = this.rx.splice(0, total);
-      if (packet[total - 1] !== 0xdd) continue;
-      const body = packet.slice(3, total - 3);
-      const expected = crc16(body);
-      const actual = packet[total - 3] | (packet[total - 2] << 8);
-      if (expected !== actual || body[0] !== MSG_SPATIAL_DATA || body[1] !== 32 || body.length < 10) continue;
-      const view = new DataView(new Uint8Array(body.slice(1)).buffer);
-      const q = [0, 1, 2, 3].map((index) => view.getInt16(1 + index * 2, true) / 10000);
-      const norm = Math.hypot(...q);
-      if (!Number.isFinite(norm) || norm < 0.5 || norm > 1.5) continue;
-      this.last = q.map((value) => value / norm);
-      if (!this.reference) this.reference = this.last;
-      this.onPose(orientation(this.last, this.reference));
+    const rx = this.rx;
+    for (const byte of chunk) rx.push(byte);
+    let at = rx.indexOf(SOM);
+    while (at >= 0) {
+      let total = this.frameAt(at);
+      if (total === 0) {
+        // 还没收全。长度可能是乱的（最长要等 1 KB）：后面已经有完整的有效包，就从那里接着解析
+        let next = rx.indexOf(SOM, at + 1);
+        while (next >= 0 && this.frameAt(next) <= 0) next = rx.indexOf(SOM, next + 1);
+        if (next < 0) break;
+        at = next;
+        total = this.frameAt(at);
+      }
+      if (total < 0) { at = rx.indexOf(SOM, at + 1); continue; }
+      const body = rx.slice(at + 3, at + total - 3);
+      at = rx.indexOf(SOM, at + total);
+      this.message(body);
     }
+    rx.splice(0, at < 0 ? rx.length : at);
   }
 
+  /** rx[at] 起的包：完整有效时返回总长，还没收全返回 0，不是有效的包返回 -1 */
+  frameAt(at) {
+    const rx = this.rx;
+    if (rx.length < at + 3) return 0;
+    const size = ((rx[at + 2] << 8) | rx[at + 1]) & 0x3ff;
+    // 至少要有 id 与 2 字节 CRC
+    if (size < 3) return -1;
+    const total = 3 + size + 1;
+    if (rx.length < at + total) return 0;
+    if (rx[at + total - 1] !== EOM) return -1;
+    const crc = rx[at + total - 3] | (rx[at + total - 2] << 8);
+    return crc16(rx.slice(at + 3, at + total - 3)) === crc ? total : -1;
+  }
+
+  /** 一个完整的消息（id + 负载）；只关心 GRV（游戏旋转向量：重力定准的朝向，水平方向起点任意） */
+  message(body) {
+    if (body[0] !== MSG_SPATIAL_DATA || body[1] !== SPATIAL_GRV || body.length < 10) return;
+    const int16 = (at) => ((body[at] | (body[at + 1] << 8)) << 16) >> 16;
+    const q = [int16(2), int16(4), int16(6), int16(8)].map((value) => value / 10000);
+    const norm = Math.hypot(...q);
+    if (!Number.isFinite(norm) || norm < 0.5 || norm > 1.5) return;
+    this.last = q.map((value) => value / norm);
+    if (!this.origin) this.origin = this.last;
+    this.onPose(orientation(this.relative(this.last)));
+  }
+
+  /**
+   * 头部朝向：先取相对连接时第一个样本的世界系旋转 D = q·q0⁻¹（与参考实现相同，和耳机在耳朵里的角度无关），
+   * 回正后再在头部坐标系里扣掉回正时的朝向 R：D_r⁻¹·D。
+   * 不能像参考实现那样回正时直接换 q0：q·q_r⁻¹ 是绕世界轴的差，转身 90° 回正后点头会变成侧倾。
+   */
+  relative(q) {
+    const delta = multiply(q, conjugate(this.origin));
+    return this.reference ? multiply(conjugate(this.reference), delta) : delta;
+  }
+
+  /** 把现在的朝向当作正前方 */
   recenter() {
-    if (this.last) this.reference = this.last;
+    if (this.last) this.reference = multiply(this.last, conjugate(this.origin));
     this.onPose({ yaw: 0, pitch: 0, roll: 0 });
   }
 
@@ -161,12 +221,12 @@ export class GalaxyBudsTracker {
     const port = this.port;
     try {
       if (this.writer) {
-        await this.send(MSG_SPATIAL_CTRL, [1]);
+        await this.send(MSG_SPATIAL_CTRL, [CTRL_DETACH]);
         await this.send(MSG_SET_SPATIAL, [0]);
       }
-    } catch { /* Port may already have disappeared. */ }
+    } catch { /* 耳机可能已经断开 */ }
     if (this.reader) {
-      try { await this.reader.cancel(); } catch { /* Already closed. */ }
+      try { await this.reader.cancel(); } catch { /* 已经关闭 */ }
     }
     await this.cleanup(port);
     this.onStatus('disconnected');
@@ -176,15 +236,15 @@ export class GalaxyBudsTracker {
     clearInterval(this.keepAlive);
     this.keepAlive = null;
     if (this.reader) {
-      try { this.reader.releaseLock(); } catch { /* Read loop may still be unwinding. */ }
+      try { this.reader.releaseLock(); } catch { /* 读循环可能还没退出 */ }
       this.reader = null;
     }
     if (this.writer) {
-      try { this.writer.releaseLock(); } catch { /* Port may have closed. */ }
+      try { this.writer.releaseLock(); } catch { /* 串口可能已经关闭 */ }
       this.writer = null;
     }
     if (port) {
-      try { await port.close(); } catch { /* Already closed. */ }
+      try { await port.close(); } catch { /* 已经关闭 */ }
     }
     if (this.port === port) this.port = null;
   }

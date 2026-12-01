@@ -59,6 +59,7 @@ Rust unit tests cover the browser media core (PlayReady and Widevine license dec
 | `throttle.mjs` | Backing off on wrapper-lite rate limiting (429) in `wrapper.js` and the real download scheduler |
 | `player_*.cjs` | Player: artwork, buffering windows, playback mode selection, PCM retries |
 | `mv_hls.cjs`, `mv_captions.cjs` | MV playlists (links, variants, key rotation, byte ranges) and CEA-608 captions |
+| `galaxy_buds.mjs` | Galaxy Buds head tracking: packet framing and CRC, split and corrupt packets, quaternion → yaw / pitch / roll, recentering, one Bluetooth service per model |
 
 </details>
 
@@ -74,6 +75,7 @@ These serve `web/` through `tests/support/web.cjs` (the same `/assets/<path>` = 
 | `mv_ui.cjs` | MV page: viewports, languages, themes, keyboard selection, audio recommendation, loading errors, post pages |
 | `library_ui.cjs` | Library and playlists: add, playlists, reorder, persistence, export / import and file validation, favorites, folders and drag-and-drop, database upgrade |
 | `station_ui.cjs` | Radio and station pages: nav position, live shelf and Your Stations, the first media-user-token prompt, next songs and refills, episode and live layouts, Settings |
+| `head_trackers.cjs` | Spatial scene head tracking (no earbuds needed): model picker and requested service, errors, recenter, other head inputs paused while tracking, poses go straight to the player when the scene is closed or the tab is hidden, reopening keeps the connection |
 | `wrapper_local.cjs` | Local wrapper-lite mode: panel validation, direct requests with `Authorization`, limits, song master parsing, MV master via am-hook, local-only hosts |
 
 </details>

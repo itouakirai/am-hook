@@ -6,14 +6,16 @@
  *   - 漫步：在房间里走动（拖动或 W A S D），对象留在原处，走近变响，反射随站位变化；
  *   - 点光球（或下方的对象条）独奏 / 静音；聚焦让面朝的对象更响；高度放大仰角；巡游让头部缓缓转一圈；
  *   - 第一人称视角从头部看出去；手机上可以用陀螺仪转头；
+ *   - 头部跟踪（有 Web Serial 时）：Galaxy Buds 的传感器带动转头、点头与侧倾，关掉声场也继续（galaxy-buds.mjs）；
  *   - 鼠标视角（桌面）：像 FPS 一样锁定鼠标，移动就转头；应援棒：第一人称里双手举着随电平发光的应援棒，点击往前挥。
  * 控制项存在播放器（player.spatial）里，由 JocLiveEngine 交给 Worker；场景数据（位置与电平）按播放时间从引擎取（sceneAt）。
  *
  * 坐标：ADM 方向（+X 右、+Y 前、+Z 上），单位米；对象位于 ADM 位置 × 2.19 m（渲染器 mid 档的距离），听者站在原点 + 站位。
  */
+import { BUDS_SERVICES, GalaxyBudsTracker } from './galaxy-buds.mjs';
+
 const { AmI18n } = window;
 const { t } = AmI18n;
-import { BUDS_SERVICES, GalaxyBudsTracker } from './galaxy-buds.mjs';
 
 /** 渲染器 mid 档：ADM 半径 1 对应的距离（crates/joc-core 的 DISTANCE_M[1]） */
 const MIX_RADIUS = 2.19327927;
@@ -47,20 +49,26 @@ const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue"
 let current = null;
 const trackingSessions = new WeakMap();
 
-/** 连接归播放器所有，不随声场窗口关闭；隐藏时仍合并传感器更新并送入双耳引擎。 */
+/**
+ * 头部跟踪器的连接归播放器所有，关掉声场界面也继续跟踪（只能在声场里断开）。
+ * 声场开着且看得见时朝向交给它在动画帧里合并发送；关着或标签页在后台（rAF 停了）时自己约 60 Hz 合并后直接给播放器。
+ */
 function trackingSession(player) {
   if (trackingSessions.has(player)) return trackingSessions.get(player);
   const session = { connected: false, busy: false, error: '', view: null, timer: null, pending: null };
+  const visibleView = () => (session.view && !document.hidden ? session.view : null);
   session.tracker = new GalaxyBudsTracker({
     onPose: (pose) => {
-      if (session.view) { session.view.pose(pose); return; }
+      const view = visibleView();
+      if (view) { view.headPose(pose); return; }
       session.pending = pose;
       if (session.timer != null) return;
       session.timer = setTimeout(() => {
         session.timer = null;
         const latest = session.pending;
         session.pending = null;
-        if (session.view) session.view.pose(latest);
+        const current = visibleView();
+        if (current) current.headPose(latest);
         else player.setSpatial(latest);
       }, 16);
     },
@@ -147,7 +155,6 @@ class SpatialScene {
   constructor(player) {
     this.player = player;
     this.tracking = trackingSession(player);
-    this.tracking.view = this;
     this.engine = null;
     this.state = player.spatial;
     this.view = 'orbit';
@@ -209,6 +216,8 @@ class SpatialScene {
     this.root.focus();
     this.fit();
     this.frame = requestAnimationFrame((time) => this.tick(time));
+    // 界面建好后才接收跟踪器的朝向与状态
+    this.tracking.view = this;
   }
 
   build() {
@@ -287,9 +296,10 @@ class SpatialScene {
       this.gyroButton = this.toggleButton(t('scene.gyro'), t('scene.gyroTip'), () => this.toggleGyro());
       toggles.push(this.gyroButton);
     }
+    // Web Serial（桌面 Chrome / Edge）：Galaxy Buds 的头部跟踪
     if ('serial' in navigator) {
       this.budsTracker = this.tracking.tracker;
-      this.budsButton = button('joc-scene-action', t('scene.trackersConnect'));
+      this.budsButton = button('joc-scene-action', t('scene.tracker'), t('scene.trackerTip'));
       this.budsButton.addEventListener('click', () => this.toggleBuds());
       this.budsStatus = el('span', 'joc-tracker-error');
       this.budsStatus.setAttribute('role', 'alert');
@@ -369,22 +379,29 @@ class SpatialScene {
 
   renderToggles() {
     for (const [view, node] of Object.entries(this.viewButtons)) node.setAttribute('aria-checked', String(view === this.view));
+    // 跟踪器连着（或正在连）时朝向只听它的：会转头的巡游、鼠标视角、陀螺仪都停用
+    const tracked = this.trackerConnected || this.trackerBusy;
     this.tourButton.setAttribute('aria-pressed', String(this.tour));
+    this.tourButton.disabled = tracked;
     this.walkButton.setAttribute('aria-pressed', String(this.walk));
-    if (this.lookButton) this.lookButton.setAttribute('aria-pressed', String(this.look));
+    if (this.lookButton) {
+      this.lookButton.setAttribute('aria-pressed', String(this.look));
+      this.lookButton.disabled = tracked;
+    }
     if (this.stickButton) this.stickButton.setAttribute('aria-pressed', String(this.stickOn));
     this.root.classList.toggle('is-look', this.look);
     if (this.gyroButton) {
       this.gyroButton.setAttribute('aria-pressed', String(Boolean(this.gyro)));
-      this.gyroButton.disabled = Boolean(this.trackerConnected || this.trackerBusy);
+      this.gyroButton.disabled = tracked;
     }
     if (this.budsButton) {
-      this.budsButton.disabled = Boolean(this.trackerBusy);
-      this.budsButton.textContent = t(this.trackerConnected ? 'scene.trackersDisconnect' : 'scene.trackersConnect');
-      this.budsButton.setAttribute('aria-pressed', String(Boolean(this.trackerConnected)));
-      this.budsStatus.textContent = this.tracking.error ? `${t('scene.budsError')}: ${this.tracking.error}` : '';
+      this.budsButton.disabled = this.trackerBusy;
+      this.budsButton.textContent = t(this.trackerConnected ? 'scene.trackerOff' : 'scene.tracker');
+      this.budsButton.setAttribute('aria-pressed', String(this.trackerConnected));
+      this.budsStatus.textContent = this.tracking.error ? t('scene.trackerError', { message: this.tracking.error }) : '';
     }
-    if (this.resetButton) this.resetButton.textContent = t(this.trackerConnected ? 'scene.recenter' : 'scene.reset');
+    this.resetButton.textContent = t(this.trackerConnected ? 'scene.recenter' : 'scene.reset');
+    this.resetButton.title = this.trackerConnected ? t('scene.recenterTip') : '';
   }
 
   /** 独奏 / 静音的编号（0 为 LFE）算成 16 路增益 */
@@ -421,7 +438,18 @@ class SpatialScene {
 
   /** 转头 / 走动：先改本地状态，下一帧一起交给播放器（拖动时每帧最多发一次） */
   pose(patch) {
+    // 跟踪器连着时拖动、方向键等不再转头，只保留走动
+    if (this.trackerConnected) {
+      const { yaw, pitch, roll, ...rest } = patch;
+      patch = rest;
+    }
     this.state = { ...this.state, ...patch };
+    this.dirty = true;
+  }
+
+  /** 头部跟踪器的朝向（见 trackingSession） */
+  headPose(pose) {
+    this.state = { ...this.state, ...pose };
     this.dirty = true;
   }
 
@@ -475,7 +503,7 @@ class SpatialScene {
       this.renderToggles();
       return;
     }
-    if (this.trackerBusy || (this.budsTracker && this.budsTracker.port)) return;
+    if (this.trackerConnected || this.trackerBusy) return;
     try {
       // iOS 要在点击里请求权限
       if (typeof DeviceOrientationEvent.requestPermission === 'function' && await DeviceOrientationEvent.requestPermission() !== 'granted') return;
@@ -497,26 +525,28 @@ class SpatialScene {
     this.renderToggles();
   }
 
+  /** 没连时先选型号（chooseTracker），连着时断开 */
   async toggleBuds(service) {
     if (this.trackerBusy) return;
     if (!this.trackerConnected && !service) { this.chooseTracker(); return; }
     this.tracking.busy = true;
     this.tracking.error = '';
-    try {
-      if (this.trackerConnected) {
-        await this.budsTracker.disconnect();
-      } else {
-        if (this.gyro) {
-          window.removeEventListener('deviceorientation', this.gyro.listener);
-          this.gyro = null;
-        }
-        this.tour = false;
-        this.look = false;
-        this.unlock();
-        // requestPort 必须直接在选项的点击事件里调用，不能先等异步操作。
-        await this.budsTracker.connect(service);
+    if (!this.trackerConnected) {
+      if (this.gyro) {
+        window.removeEventListener('deviceorientation', this.gyro.listener);
+        this.gyro = null;
       }
+      this.tour = false;
+      this.look = false;
+      this.unlock();
+    }
+    this.renderToggles();
+    try {
+      // connect 里的 requestPort 要在选项的点击事件里同步调到，这之前不能有 await
+      if (this.trackerConnected) await this.budsTracker.disconnect();
+      else await this.budsTracker.connect(service);
     } catch (error) {
+      // NotFoundError：在浏览器的设备选择框里取消了
       if (error.name !== 'NotFoundError') this.tracking.error = error.message || String(error);
     } finally {
       this.tracking.busy = false;
@@ -524,38 +554,33 @@ class SpatialScene {
     }
   }
 
-  /** 先选跟踪器类型，再用单个服务 UUID 打开浏览器设备选择器，避免重复设备。 */
+  /** 先选型号，再只用这个型号的服务打开浏览器的设备选择框（两个服务一起请求时同一副耳机会出现两次） */
   chooseTracker() {
     if (this.trackerDialog) { this.trackerDialog.focus(); return; }
     this.unlock();
     const dialog = document.createElement('dialog');
     dialog.className = 'joc-tracker-dialog';
     dialog.setAttribute('aria-labelledby', 'joc-tracker-title');
-    const title = el('h3', '', t('scene.trackersConnect'));
+    const title = el('h3', '', t('scene.trackerPick'));
     title.id = 'joc-tracker-title';
     const list = el('div', 'joc-tracker-list');
     const choices = [
-      { name: 'Samsung Galaxy Buds Pro', icon: new URL('./tracker-icons/buds-pro.png', import.meta.url).href, service: BUDS_SERVICES[1] },
-      { name: t('scene.trackersBuds2Plus'), icon: new URL('./tracker-icons/buds2-pro.png', import.meta.url).href, service: BUDS_SERVICES[0] },
-      { name: t('scene.trackersGoogle'), icon: new URL('./tracker-icons/google-g.png', import.meta.url).href },
+      { name: t('scene.trackerBuds2'), detail: t('scene.trackerBuds2Detail'), service: BUDS_SERVICES[0] },
+      { name: 'Galaxy Buds Pro', detail: t('scene.trackerBudsProDetail'), service: BUDS_SERVICES[1] },
     ];
     for (const choice of choices) {
-      const image = document.createElement('img');
-      image.src = choice.icon;
-      image.alt = '';
       const item = button('joc-tracker-option', '');
-      item.append(image, el('span', '', choice.name));
-      item.disabled = !choice.service;
-      if (item.disabled) item.append(el('small', '', t('scene.trackersUnsupported')));
+      item.append(el('span', '', choice.name), el('small', '', choice.detail));
       item.addEventListener('click', () => {
         dialog.close();
         this.toggleBuds(choice.service);
       });
       list.append(item);
     }
+    const hint = el('p', 'joc-tracker-hint', t('scene.trackerHint'));
     const cancel = button('joc-scene-action', t('scene.close'));
     cancel.addEventListener('click', () => dialog.close());
-    dialog.append(title, list, cancel);
+    dialog.append(title, list, hint, cancel);
     dialog.addEventListener('keydown', (event) => event.stopPropagation());
     dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
     dialog.addEventListener('close', () => {

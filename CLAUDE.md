@@ -30,7 +30,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 | 拿不到 master / wrapper-lite 报错、429 | `web/wrapper.js`（`songMaster`、`throttle`）；服务端 `handlers.rs`、`wrapper.rs`、`limit.rs` |
 | 没有 master 的歌（AAC-LC） | `wrapper.js` 的 `songMaster` → `media/` → `crates/am-media/src/widevine.rs` |
 | ALAC 帧尾、ALAC 检测 | `crates/am-alac`、`web/alac-check.mjs`、`views/alac-check-dialog.mjs`、`crates/am-flac-wasm/src/analysis.rs` |
-| 全景声 / JOC / 双耳 | `web/joc/`、`player.js` 的 `JocEngine`/`JocLiveEngine`；DSP 在 `crates/joc-core` |
+| 全景声 / JOC / 双耳 | `web/joc/`、`player.js` 的 `JocEngine`/`JocLiveEngine`；DSP 在 `crates/joc-core`；头部跟踪 `joc/galaxy-buds.mjs`（协议、回正）与 `joc/scene.mjs` 的 `trackingSession` |
 | AutoMix / 交叉淡化 | 规划 `web/player/automix.js`（纯函数，`tests/unit/automix.cjs`），执行 `player.js` 的 `Mixer`/`Voice` |
 | MV 播放 / 下载 / 字幕 | `web/mv/engine.mjs`、`mv/hls.mjs`、`mv/captions.mjs`；Worker `media/`；Rust `crates/am-media`；服务端 `/parse/mv*` |
 | 电台 / 广播 | `web/station.mjs`（token、license 格式）、`mv/radio.mjs`（HLS）、`views/station.mjs`；服务端 `amp.rs` 的 `station_*` |
