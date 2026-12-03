@@ -32,7 +32,15 @@ export const ICON = {
   download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>',
   // 检测 ALAC（alac-check-dialog.mjs）：波形
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l3-7 4.5 14L17 9l1.5 3H22"/></svg>',
+  // 区域检测（region-check-dialog.mjs）：地球
+  globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></svg>',
 };
+
+/** 打开「区域检测」对话框（只在需要时加载），options 见 openRegionCheckDialog */
+export async function openRegionCheck(options) {
+  const { openRegionCheckDialog } = await import('./region-check-dialog.mjs');
+  return openRegionCheckDialog(options);
+}
 
 /**
  * 打开「检测 ALAC」对话框（只在需要时加载）。options 见 openAlacCheckDialog；
@@ -57,7 +65,7 @@ function checkSong(target, toast) {
 
 /** 详情页头部「更多」菜单（createActions 的 headerMenu）的条目顺序，组间加分隔线；各页面只列出自己有的条目 */
 const HEADER_MENU = [
-  ['download', 'favorite', 'library', 'addToPlaylist', 'about', 'edit', 'moveToFolder', 'duplicate', 'saveAsPlaylist', 'export'],
+  ['download', 'regions', 'favorite','library', 'addToPlaylist', 'about', 'edit', 'moveToFolder', 'duplicate', 'saveAsPlaylist', 'export'],
   ['copySite', 'copyApple'],
 ];
 

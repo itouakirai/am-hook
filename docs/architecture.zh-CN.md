@@ -70,6 +70,7 @@ box 处理：FairPlay 元数据 box（`sinf`、`senc`、`saiz`、`saio`、`pssh`
 | 歌曲播放与 FairPlay 解密 | `decrypt/`（播放列表、Worker 池、模板）、`player/player.js`（播放引擎与队列）、`wrapper.js`（解析 master） | `src/handlers.rs`（`/parse/song`、`/key`）、`crates/am-mp4`、`crates/am-wasm`、`crates/temari` |
 | 没有 master 的 AAC-LC 歌曲（Widevine） | `wrapper.js`（`songMaster`）、`media/` | `src/handlers.rs`（`/mv/webplayback`、`/mv/license`）、`crates/am-media`（`widevine.rs`） |
 | ALAC 包尾修复与 ALAC 检测 | `alac-check.mjs`、`views/alac-check-dialog.mjs`、`flac/` | `crates/am-alac`、`crates/am-flac-wasm`（`analysis.rs`） |
+| 专辑区域检测 | `views/region-check-dialog.mjs`（入口在 `views/album.mjs`） | 只用 `/amp/v1/catalog`（`src/amp.rs`、`serverless/core.mjs`） |
 | ALAC 转 FLAC 与 EC-3 PCM 回退 | `flac/`、`ec3/`、`player/player.js` 中的引擎 | `crates/am-flac-wasm` |
 | 全景声对象渲染（JOC） | `joc/`（Worker、AudioWorklet、声场界面、Galaxy Buds 头部跟踪 `galaxy-buds.mjs`、HRTF）、`player/player.js` 的 `JocEngine` / `JocLiveEngine` | `crates/joc-core`、`crates/joc-wasm` |
 | AutoMix 与交叉淡化 | `player/automix.js`（规划）、`player/player.js` 的 `Mixer` / `Voice` | — |
@@ -131,7 +132,7 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
   lyrics/              歌词界面：panel.mjs（接入播放器）、TTML 解析、LRC 导出、AMLL 打包、封面动态背景、节拍律动、字体库与字体目录
   views/               页面视图：<name>.html + <name>.mjs（+ <name>.css），由 app.mjs 挂载；共用部件：actions.mjs
                        （封面按钮、「更多」菜单）、artwork-menu.mjs（保存封面 / 动态封面）、detail-header.mjs、library-ui.mjs、
-                       download-dialog.mjs、alac-check-dialog.mjs、
+                       download-dialog.mjs、alac-check-dialog.mjs、region-check-dialog.mjs、
                        links.mjs（Apple Music / 编辑链接 → 本站页面）；首页拆为 home.mjs、search-results.mjs、categories.mjs
 crates/
   am-mp4/              ISOBMFF 解析、box 修补、样本解密；内嵌预取密钥的模板

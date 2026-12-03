@@ -255,3 +255,47 @@ body.has-downloads.has-player { padding-bottom: calc(var(--player-height, 110px)
   .ac-line { align-items: flex-start; }
   .ac-line > input { margin-top: 12px; }
 }
+
+/* ---------- 区域检测对话框（沿用下载对话框的外框，见 views/region-check-dialog.mjs） ---------- */
+.rc-dialog { width: min(640px, calc(100vw - 24px)); }
+.rc-dialog .dl-dialog-art[hidden] { display: none; }
+.rc-help { margin: 0 18px 12px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+/* wrapper-lite 账号地区的结论 */
+.rc-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 18px 12px; font-size: 12px; }
+.rc-key[hidden] { display: none; }
+.rc-key-label { color: var(--muted); }
+.rc-key-status { margin-left: 6px; font-weight: 600; }
+.rc-key-status.is-ok { color: var(--ok); }
+.rc-key-status.is-warn { color: var(--warn); }
+.rc-key-status.is-info { color: var(--info); }
+.rc-key-status.is-bad { color: var(--error); }
+.rc-key-status.is-muted { color: var(--faint); }
+.rc-body { flex: 1; min-height: 80px; padding: 6px 18px 12px; overflow-y: auto; border-top: 1px solid var(--line); }
+.rc-section { padding: 8px 0; }
+.rc-section + .rc-section { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.rc-section-head { padding: 2px 0; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rc-section.is-full .rc-section-head { color: var(--ok); }
+.rc-section.is-partial .rc-section-head { color: var(--warn); }
+.rc-section.is-edition .rc-section-head, .rc-section.is-pre .rc-section-head { color: var(--info); }
+.rc-section.is-none .rc-section-head, .rc-section.is-error .rc-section-head { color: var(--error); }
+.rc-group { display: grid; gap: 6px; padding: 6px 0 2px 14px; font-size: 12px; }
+.rc-group-label { color: var(--muted); font-variant-numeric: tabular-nums; }
+.rc-group-label a { color: var(--accent); }
+.rc-missing summary { color: var(--muted); cursor: pointer; }
+.rc-missing ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
+.rc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.rc-chip {
+  display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px;
+  background: var(--surface-2); color: var(--text); font-size: 12px; text-decoration: none; white-space: nowrap;
+}
+a.rc-chip:hover { background: var(--surface-3); }
+.rc-chip.is-wrapper { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.rc-chip.is-current { border-color: var(--line-strong); }
+.rc-empty { padding: 12px 0; color: var(--muted); font-size: 13px; }
+.rc-empty p { margin: 0 0 6px; }
+.rc-empty a { color: var(--accent); }
+@media (max-width: 483px) {
+  .rc-dialog .dl-dialog-foot { gap: 8px; }
+  .rc-dialog .dl-dialog-foot button { flex: 1 1 auto; padding: 0 10px; font-size: 13px; white-space: nowrap; }
+  .rc-group { padding-left: 0; }
+}

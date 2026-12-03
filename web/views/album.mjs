@@ -1,5 +1,5 @@
 // 专辑页（/https://music.apple.com/{cc}/album/{slug}/{id}），由 app.mjs 挂载
-import { createActions, setPlayButton, ICON as ACTION_ICON, openAlacCheck, playable, targetOf } from './actions.mjs';
+import { createActions, setPlayButton, ICON as ACTION_ICON, openAlacCheck, openRegionCheck, playable, targetOf } from './actions.mjs';
 import { createDetailHeader } from './detail-header.mjs';
 import { openDownloadDialog } from './download-dialog.mjs';
 import { amp, artUrl } from '../amp.mjs';
@@ -18,6 +18,7 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
   const linkMatch = pageUrl.match(/music\.apple\.com\/([a-z]{2})\/album\/(?:([^/?#]+)\/)?(\d+)/i) || [];
   const country = (linkMatch[1] || 'us').toLowerCase();
   const albumId = linkMatch[3];
+  const albumSlug = linkMatch[2] || '';
 
   // 带 ?i= 的专辑分享链接指向其中一首歌：与官网一样打开专辑页，选中该曲目并滚动到它
   const trackParam = url.searchParams.get('i');
@@ -32,11 +33,17 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
   // 头部只留随机播放、播放与「更多」：下载、喜爱、资料库（专辑连同全部曲目，曲目已取到，不再重新请求）、添加到歌单、复制链接等收进菜单，顺序见设置中心
   const moreBtn = actions.headerMenu(() => (album ? {
     target: targetOf(album, country, { collection: { resource: album, tracks } }),
-    // 下载（批量浏览器内解密，带标签、封面与歌词）：选择音质与曲目后交给下载中心
-    entries: songs().length ? {
-      download: { icon: ACTION_ICON.download, label: t('dlc.downloadAlbum'), onSelect: () => openDownloadDialog({ kind: 'album', resource: album, tracks, country, navigate, toast }) },
-    } : {},
+    entries: {
+      // 下载（批量浏览器内解密，带标签、封面与歌词）：选择音质与曲目后交给下载中心
+      ...(songs().length ? { download: { icon: ACTION_ICON.download, label: t('dlc.downloadAlbum'), onSelect: () => openDownloadDialog({ kind: 'album', resource: album, tracks, country, navigate, toast }) } } : {}),
+      // 区域检测：本地区一首也不能播放时同样有用
+      regions: { icon: ACTION_ICON.globe, label: t('rc.button'), onSelect: checkRegions },
+    },
   } : null));
+  /** 区域检测（region-check-dialog.mjs）；专辑加载失败时 album 为 null，标题等取自查到的地区 */
+  function checkRegions() {
+    openRegionCheck({ id: albumId, country, resource: album, tracks, slug: albumSlug, toast }).catch((err) => toast(err.message));
+  }
   moreBtn.disabled = true;
   // 检测 ALAC（见 alac-check-dialog.mjs）：有歌曲的专辑才显示，网页版的 master m3u8 取自曲目的 extendedAssetUrls.enhancedHls；
   // 曲目「更多」菜单里也有，只检测那一首
@@ -63,8 +70,9 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
   }
 
   let alertState = null;
-  function showAlert(kind, message) {
-    alertState = message ? { kind, message } : null;
+  /** action：提示末尾的按钮 { label()，onClick }（如「区域检测」） */
+  function showAlert(kind, message, action = null) {
+    alertState = message ? { kind, message, action } : null;
     renderAlert();
   }
   function renderAlert() {
@@ -73,7 +81,14 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
     if (!alertState) return;
     a.className = `alert ${alertState.kind}`;
     a.textContent = typeof alertState.message === 'function' ? alertState.message() : alertState.message;
+    const action = alertState.action;
+    if (action) {
+      const button = el('button', { type: 'button', className: 'alert-action', textContent: action.label() });
+      button.addEventListener('click', action.onClick);
+      a.append(' ', button);
+    }
   }
+  const regionAction = { label: () => t('rc.button'), onClick: () => checkRegions() };
 
   /* ---------- amp-api：与 music.apple.com 专辑页相同的 albums 请求，经服务端 /amp 代理 ---------- */
   // l 按地区支持的语言选择，见 AmI18n.catalogLang
@@ -317,10 +332,15 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
       album = next;
       tracks = list.filter((track) => track.attributes);
       render();
-      showAlert('', '');
+      // 本地区只上架了部分曲目时（曲目关系里只有能播放的几首，trackCount 不变），提示并给出区域检测
+      const total = Math.max(next.attributes.trackCount || 0, tracks.length);
+      const ok = tracks.filter(playable).length;
+      if (ok < total) showAlert('info', () => t('rc.partialHere', { n: ok, total }), regionAction);
+      else showAlert('', '');
     } catch (err) {
       if (token !== loadToken || signal.aborted) return;
-      showAlert('error', () => t('album.failed', { msg: err.message }));
+      // 多半是本地区没有这张专辑（404）：去其他地区找
+      showAlert('error', () => t('album.failed', { msg: err.message }), regionAction);
     }
   }
 

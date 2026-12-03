@@ -88,6 +88,7 @@ These serve `web/` through `tests/support/web.cjs` (the same `/assets/<path>` = 
 | `mv_live.cjs`, `mv_captions_live.cjs` | MV playback, download and captions |
 | `alac_recovery.cjs`, `alac_source_recovery.cjs` | ALAC end-tag repair |
 | `alac_check_ui.cjs` | Album page ALAC check: the two damaged frames of Shadows In The Night from issue #136, packaging date, first-15-seconds analysis, copied report, no `/key` request (wrapper-lite not needed) |
+| `region_check_ui.cjs` | Album region check: no request before Start, default scope vs "All regions", F.T.W's (all regions) full / partial (6/12, cn 3/12) / unavailable groups and region links, the missing-tracks hint and cached result on the cn page, Hendrix's regional releases (us / jp / de), the load-failure hint and search link for a withdrawn album (only F.T.W checks all regions: ~170 requests one at a time, about a minute; wrapper-lite not needed) |
 | `aac_lc_live.cjs` | A song without a master: AAC-LC variant, Widevine license, playback and seeking in server and local modes, download to `target/` |
 | `search_ui.cjs`, `album_ui.cjs`, `playlist_ui.cjs`, `artist_ui.cjs`, `browse_ui.cjs` | Search, album, playlist, artist and browse pages (need access to music.apple.com) |
 | `app_ui.cjs` | Single-page app: playback across navigation, queue, Back / Forward, lyrics |

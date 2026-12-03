@@ -37,6 +37,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 | 为你推荐（`/home`，官网主页）空白 / 一直提示 token | `web/views/browse.mjs` 的 `for-you`（`renderReco`、`posterCard`、`needToken`）、`station.mjs` 的 `recommendations`；入口砖块 `views/categories.mjs` 的 `forYouBrick`；服务端 `amp.rs::station_recommendations_handler` |
 | 曲库页面空白、搜索无结果 | `amp.rs`（developer token 抓取、缓存）或 `serverless/core.mjs`；页面 `web/views/<页面>.mjs`；公共请求 `web/amp.mjs` |
 | 首页类别浏览空白 / 砖块链接不对 | `web/views/categories.mjs`（`recommendations/{cc}?name=search-landing`）、`views/links.mjs` 的 `resolveLink`；服务端 `amp.rs::recommendations_handler` |
+| 专辑区域检测（各地区是否上架、缺曲、地区版本） | `web/views/region-check-dialog.mjs`（每地区一个 `albums?filter[equivalents]=` 请求，依次不并发，默认只查主要地区，429 即停）；入口 `views/album.mjs` 的 `checkRegions`（「更多」菜单与页面提示） |
 | 歌词 | `web/lyrics/panel.mjs`（接播放器）、`ttml.mjs`、`fonts.mjs`；服务端 `handlers.rs::lyrics_handler` |
 | 下载文件名、标签、ZIP | `web/download/`（`naming.mjs`、`mp4-tags.mjs`、`zip.mjs`）；调度 `downloads.mjs`；下载中心 `center.mjs` |
 | 动态封面下载、封面右键 / 长按菜单 | `web/download/motion.mjs`（选档、分片 → MP4）、`views/artwork-menu.mjs`；页面经 `data-motion` / `data-artwork-name` 提供片源与文件名（`detail-header.mjs`、`artist.mjs`） |

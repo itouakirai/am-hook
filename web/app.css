@@ -185,6 +185,8 @@ img[src*=".mzstatic.com/image/"], video.motion-video { -webkit-touch-callout: no
 .alert[hidden] { display: none; }
 .alert.info { color: var(--info); background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 35%, transparent); }
 .alert.error { color: var(--error); background: var(--error-soft); border-color: color-mix(in srgb, var(--error) 38%, transparent); }
+/* 提示末尾的操作（如专辑页的「区域检测」） */
+.alert-action { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 
 .badge {
   height: 22px; padding: 0 8px; display: inline-flex; align-items: center; border-radius: 6px;

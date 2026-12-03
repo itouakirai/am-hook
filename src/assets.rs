@@ -226,6 +226,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("views/library-ui.mjs"),
     asset!("views/download-dialog.mjs"),
     asset!("views/alac-check-dialog.mjs"),
+    asset!("views/region-check-dialog.mjs"),
 ];
 
 /// 由部署环境生成的资源（二进制见 handlers::host_js_handler，serverless 部署见 serverless/core.mjs）：不加哈希，也不改写

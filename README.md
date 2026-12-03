@@ -37,6 +37,7 @@ By default **decryption happens entirely in the browser**. The server only talks
 - **Feels like music.apple.com**: search, For You (your account's Home page), New, Top Charts, Radio, album / playlist / artist / editorial pages, and synced lyrics rendered by [AMLL](https://github.com/amll-dev/applemusic-like-lyrics).
 - **Downloads done properly**: per-track or whole albums / playlists, iTunes tags, cover art and lyrics, ZIP / folder / file output with name templates. Motion artwork can be saved with albums / playlists, and any cover can be saved on its own by right-click or long-press (still or motion, with a choice of quality).
 - **ALAC check**: without requesting `/key`, finds the ALAC escape frames whose end was overwritten across a whole album, with the packaging date and the real bit depth and bandwidth of the first 15 seconds.
+- **Region check**: which storefronts carry an album — in full, with only some tracks, or as a release with another ID — with your wrapper-lite account's regions up top.
 - **Your library, locally**: library, playlists, favorites and folders kept in the browser's IndexedDB, with import / export.
 - **Deploy your way**: a single binary, or Vercel / Cloudflare Workers with one click.
 

@@ -88,6 +88,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `mv_live.cjs`、`mv_captions_live.cjs` | MV 播放、下载与字幕 |
 | `alac_recovery.cjs`、`alac_source_recovery.cjs` | ALAC 包尾修复 |
 | `alac_check_ui.cjs` | 专辑页 ALAC 检测：issue #136 中 Shadows In The Night 的两个缺陷帧、打包日期、前 15 秒分析、复制报告，且不请求 `/key`（不需要 wrapper-lite） |
+| `region_check_ui.cjs` | 专辑区域检测：打开后不请求、默认范围与「所有地区」、F.T.W（所有地区）的完整 / 部分（6/12、cn 3/12）/ 不可用分组与地区链接、cn 页的曲目不全提示与缓存结果、Hendrix 的地区版本（us / jp / de）、已下架专辑的加载失败提示与搜索链接（只有 F.T.W 查所有地区，约 170 个请求依次进行、约 1 分钟；不需要 wrapper-lite） |
 | `aac_lc_live.cjs` | 没有 master 的歌曲：AAC-LC 变体、Widevine license、服务端与本地模式下的播放与跳转、下载到 `target/` |
 | `search_ui.cjs`、`album_ui.cjs`、`playlist_ui.cjs`、`artist_ui.cjs`、`browse_ui.cjs` | 搜索、专辑、歌单、艺人与浏览页（需能访问 music.apple.com） |
 | `app_ui.cjs` | 单页应用：跳转后继续播放、队列、前进 / 后退、歌词 |
