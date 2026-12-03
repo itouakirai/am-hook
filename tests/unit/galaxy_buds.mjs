@@ -107,18 +107,43 @@ test('after turning 90° and recentering, a nod is still pitch, not roll', () =>
   near(after.pitch, before.pitch, 'pitch');
 });
 
-test('recentering anywhere reads the same head movement the same way as right after connecting', () => {
-  // 连接时的样本（世界系零点）不是单位四元数、回正时又转了身：同样的动作，三个角度都和刚连上时一样
-  const { tracker, send } = collect();
-  const start = multiply(axisAngle(TURN, 25 * DEG), axisAngle(TILT, 10 * DEG));
-  const move = multiply(axisAngle(TURN, 30 * DEG), axisAngle(NOD, -15 * DEG));
-  send(start);
-  const before = send(multiply(start, move));
-  const body = multiply(start, multiply(axisAngle(TURN, 120 * DEG), axisAngle(NOD, 5 * DEG)));
-  send(body);
-  tracker.recenter();
-  const after = send(multiply(body, move));
-  for (const key of ['yaw', 'pitch', 'roll']) near(after[key], before[key], key);
+/** 人面朝 face（GRV 世界系里绕重力轴的朝向）时，头部按自己的轴做 move：世界系里是 face·move·face⁻¹ */
+const headMove = (face, move, sample) => multiply(multiply(face, multiply(move, conjugate(face))), sample);
+const conjugate = (q) => [-q[0], -q[1], -q[2], q[3]];
+const MOVES = [
+  ['nod', axisAngle(NOD, 20 * DEG)],
+  ['tilt', axisAngle(TILT, 15 * DEG)],
+  ['turn + nod', multiply(axisAngle(TURN, 30 * DEG), axisAngle(NOD, -15 * DEG))],
+];
+
+test('the GRV heading at connect does not matter: facing 90° or 180° away from it does not swap or flip pitch and roll', () => {
+  // GRV 的水平起点任意：同一个动作，人相对它朝哪里都读成同样的角度；耳机在耳朵里还歪着 10°
+  const mount = multiply(axisAngle(TILT, 10 * DEG), axisAngle(NOD, -8 * DEG));
+  for (const [name, move] of MOVES) {
+    const expected = (() => { const { send } = collect(); send(mount); return send(headMove([0, 0, 0, 1], move, mount)); })();
+    for (const degrees of [90, 180, 270, -37]) {
+      const { send } = collect();
+      const face = axisAngle(TURN, degrees * DEG);
+      const start = multiply(face, mount);
+      send(start);
+      const pose = send(headMove(face, move, start));
+      for (const key of ['yaw', 'pitch', 'roll']) near(pose[key], expected[key], `${name} facing ${degrees}° ${key}`);
+    }
+  }
+});
+
+test('recentering after putting the earbuds on reads movements like connecting with them on', () => {
+  // 连接时耳机还在手里（任意姿态），戴上、面朝某个方向回正之后：和戴好再连接时一样
+  for (const [name, move] of MOVES) {
+    const expected = (() => { const { send } = collect(); send([0, 0, 0, 1]); return send(move); })();
+    const { tracker, send } = collect();
+    send(multiply(axisAngle(NOD, 140 * DEG), axisAngle(TURN, 60 * DEG)));
+    const face = axisAngle(TURN, 200 * DEG);
+    send(face);
+    tracker.recenter();
+    const pose = send(headMove(face, move, face));
+    for (const key of ['yaw', 'pitch', 'roll']) near(pose[key], expected[key], `${name} ${key}`);
+  }
 });
 
 test('each tracker type requests exactly one Bluetooth service to avoid duplicate devices', async () => {

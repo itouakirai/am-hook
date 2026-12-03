@@ -55,6 +55,15 @@ function multiply(a, b) {
 function conjugate(q) { return [-q[0], -q[1], -q[2], q[3]]; }
 
 /**
+ * 朝向里绕重力轴（传感器世界系 Y）的部分：q = H·S，S 绕水平轴，H = 归一化的 [0, y, 0, w]。
+ * 耳机倒过来（绕水平轴转 180°）时没有定义，取单位
+ */
+function heading(q) {
+  const norm = Math.hypot(q[1], q[3]);
+  return norm > 1e-6 ? [0, q[1] / norm, 0, q[3] / norm] : [0, 0, 0, 1];
+}
+
+/**
  * 相对朝向 → 声场角度。传感器坐标 Y 朝上，按 Y（转头）、X（点头）、Z（侧倾）的顺序分解，
  * 对应 ADM 的 Z、X、Y，即 head_rotation 的 yaw → pitch → roll；符号按参考查看器与真机核对过。
  */
@@ -90,10 +99,10 @@ export class GalaxyBudsTracker {
 
   reset() {
     this.rx = [];
-    /** 连接后第一个样本（世界系的零点）、最新样本、回正时相对零点的朝向 */
-    this.origin = null;
+    /** 最新样本；参考样本（连接后第一个或回正时的）与它的水平朝向 */
     this.last = null;
     this.reference = null;
+    this.heading = null;
   }
 
   /** 要在点击事件里直接调用：requestPort 需要用户激活，之前不能有 await */
@@ -195,23 +204,31 @@ export class GalaxyBudsTracker {
     const norm = Math.hypot(...q);
     if (!Number.isFinite(norm) || norm < 0.5 || norm > 1.5) return;
     this.last = q.map((value) => value / norm);
-    if (!this.origin) this.origin = this.last;
+    if (!this.reference) this.setReference(this.last);
     this.onPose(orientation(this.relative(this.last)));
   }
 
   /**
-   * 头部朝向：先取相对连接时第一个样本的世界系旋转 D = q·q0⁻¹（与参考实现相同，和耳机在耳朵里的角度无关），
-   * 回正后再在头部坐标系里扣掉回正时的朝向 R：D_r⁻¹·D。
-   * 不能像参考实现那样回正时直接换 q0：q·q_r⁻¹ 是绕世界轴的差，转身 90° 回正后点头会变成侧倾。
+   * 头部朝向：相对参考样本的世界系旋转 D = q·q_r⁻¹（与参考实现相同，和耳机在耳朵里的角度无关），
+   * 再换到参考时面朝的方向上：H⁻¹·D·H，H 是参考样本绕重力轴的朝向。
+   * GRV 的水平起点是任意的，直接按世界轴分解 D 时，人相对它转了 180° 点头与侧倾就反了、转 90° 两者互换；
+   * 换到 H 之后与 GRV 起点、连接时面朝哪里都无关，回正也会按当时的朝向重新定轴（例如连上之后才戴上耳机）。
+   * H 是耳机的朝向，与脸的朝向还差耳机在耳朵里的固定偏角（未知，按 0 处理）；
+   * H 为单位时（GRV 起点正好与耳机朝向一致）与参考实现的 D 相同。
    */
   relative(q) {
-    const delta = multiply(q, conjugate(this.origin));
-    return this.reference ? multiply(conjugate(this.reference), delta) : delta;
+    const delta = multiply(q, conjugate(this.reference));
+    return multiply(conjugate(this.heading), multiply(delta, this.heading));
+  }
+
+  setReference(q) {
+    this.reference = q;
+    this.heading = heading(q);
   }
 
   /** 把现在的朝向当作正前方 */
   recenter() {
-    if (this.last) this.reference = multiply(this.last, conjugate(this.origin));
+    if (this.last) this.setReference(this.last);
     this.onPose({ yaw: 0, pitch: 0, roll: 0 });
   }
 
