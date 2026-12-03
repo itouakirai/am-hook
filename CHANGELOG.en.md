@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## v0.7.3 (2026-12-04)
+
+### New
+- ✨ Album region check: "Check regions" in the album page's More menu looks the album up storefront by storefront — fully available, only some tracks (the missing ones can be expanded), or released under another ID (Are You Experienced in us / jp / de). Regions with the same outcome share a row, your wrapper-lite account regions are summarised on top, each region opens the album in that storefront, and the report can be copied. Nothing starts until you press Start; by default only the main regions are checked (wrapper-lite account, this page's region, primary region and favorites), and "All regions" checks all ~170. Requests go one at a time and stop at the first 429. The album page also offers the check when only some tracks play here or the album fails to load; if none of the checked regions has it, the dialog links to a search for the album name
+- ✨ Galaxy Buds head tracking ([#14](https://github.com/itouakirai/am-hook/pull/14), thanks @22cms): reads the spatial audio sensor of Galaxy Buds Pro / Buds2 and newer over Web Serial so binaural rendering follows your head, even with the scene closed; Reset becomes Recenter
+
+### Fixes
+- 🐛 Galaxy Buds head tracking: pitch and roll no longer depend on which way you faced when connecting (facing away from the sensor's horizontal origin inverted them, facing sideways swapped them); a nod after recentering no longer reads as roll, and Recenter re-takes the reference, so you can connect first and put the earbuds on afterwards
+- 🐛 Galaxy Buds head tracking: the packet parser resyncs byte by byte after a bad length instead of dropping the good packets inside it; poses still reach the player while the tab is hidden; tour, mouse look and gyroscope are disabled while tracking so they no longer fight the sensor
+
 ## v0.7.2 (2026-11-22)
 
 ### New
