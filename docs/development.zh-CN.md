@@ -41,7 +41,7 @@ serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）�
 | 在线 | `node tests/run.mjs live [过滤]` | 运行中的 am-hook、wrapper-lite，能访问 Apple | 否 |
 | Rust 在线 | `cargo test --test e2e_test -- --ignored` | wrapper-lite（`AM_HOOK_WRAPPER`，默认 `http://127.0.0.1:12340`） | 否 |
 
-`tests/run.mjs` 把 Playwright 包路径传给每个浏览器测试：`$PLAYWRIGHT`，否则存在时用 `target/pw/node_modules/playwright-core`，再否则用 `node_modules` 里的 `playwright`。在线测试的服务地址取自 `AM_HOOK_URL`（默认 `http://127.0.0.1:8888`；未设置时 MV 与电台测试默认 `http://127.0.0.1:18888`）。过滤条件保留文件名包含它的测试，例如 `node tests/run.mjs ui library`。每个脚本也可以直接运行：`node tests/ui/library_ui.cjs <playwright>`。
+`tests/run.mjs` 把 Playwright 包路径传给每个浏览器测试：`$PLAYWRIGHT`，否则存在时用 `target/pw/node_modules/playwright-core`，再否则用 `node_modules` 里的 `playwright`。在线测试的服务地址取自 `AM_HOOK_URL`（默认 `http://127.0.0.1:8888`）。过滤条件保留文件名包含它的测试，例如 `node tests/run.mjs ui library`。每个脚本也可以直接运行：`node tests/ui/library_ui.cjs <playwright>`。
 
 Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license 解密、CENC/CBCS（含长度不变的原地解密）、字幕修复、defrag）、URL 解析、m3u8 解析、MP4 box 修补（含 wasm 原地解密路径与并行路径结果一致）、资源表、缓存去重和 MV 接口。`crates/joc-core` 用真实全景声元数据制作的样本逐位比对 am-hook-joc 的参考摘要（Speaker 2.0、双耳、reset、每组 HRTF）。离线集成测试还检查 Apple CDN 地址不会被代理。
 
@@ -56,6 +56,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `automix.cjs` | 按 Apple 音频分析规划 AutoMix：响度曲线、拍点与人声 → 重叠区间、增益与变速 |
 | `agent_duet.mjs` | TTML 歌词的对唱侧（`duetSides`，与 AMLL 逐行一致） |
 | `download_core.mjs` | ZIP / ZIP64、iTunes 标签、文件名模板与专辑名后缀、音质选择 |
+| `motion_art.mjs` | 动态封面 HLS 清单解析、清晰度 / 编码选档、体积估算与封面模板反推 |
 | `throttle.mjs` | wrapper-lite 限流（429）时 `wrapper.js` 与真实下载调度的退避 |
 | `player_*.cjs` | 播放器：封面、缓冲窗口、播放模式选择、PCM 重试 |
 | `mv_hls.cjs`、`mv_captions.cjs` | MV 清单（链接、变体、密钥轮换、字节范围）与 CEA-608 字幕 |
@@ -93,6 +94,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `search_ui.cjs`、`album_ui.cjs`、`playlist_ui.cjs`、`artist_ui.cjs`、`browse_ui.cjs` | 搜索、专辑、歌单、艺人与浏览页（需能访问 music.apple.com） |
 | `app_ui.cjs` | 单页应用：跳转后继续播放、队列、前进 / 后退、歌词 |
 | `download_ui.cjs` | 批量下载：设置中心、专辑 ZIP 的标签 / 封面 / 歌词、文件夹模式、歌单与 .m3u8、MV、取消 / 重试；需要 cn 地区的 wrapper-lite |
+| `artwork_live.cjs` | 封面右键 / 长按菜单与动态封面下载：原图保存、各清晰度动态封面转 progressive MP4、Shift+右键保留系统菜单、触摸长按底部面板、专辑下载 ZIP 打包方形 / 竖版动态封面（需 `ffprobe` 与 cn 地区 wrapper-lite） |
 | `csp_live.cjs` | 唯一保留页面 CSP 的 live 测试（其余经 `tests/support/playwright-bypass-csp.cjs` 以 `bypassCSP` 运行，因为 Playwright 的 `waitForFunction` 要在页面里求值字符串）：主要页面、歌词界面、ALAC 与 E-AC-3 播放（Worker 与 WASM）没有违规；安全响应头与压缩；manifest；media-user-token cookie 的保存与清除 |
 | `for_you_live.cjs` | 为你推荐：需要 media-user-token（第三个参数、`AM_HOOK_MEDIA_USER_TOKEN`、`target/test-media-user-token.txt` 或 `target/my-media-user-token.txt`）；类别浏览第一位的砖块、没有 token 时的提示与对话框、HttpOnly cookie、竖版大卡与封面货架及站内链接、查看全部与返回、粘贴 listen-now 链接、手机布局、清除 token |
 | `radio_live.cjs` | 电台：需要 media-user-token，取自第三个参数、`AM_HOOK_MEDIA_USER_TOKEN`、`target/my-media-user-token.txt` 或 `target/test-media-user-token.txt`；风格电台与个人电台、广播单集的 Widevine license / 播放 / 跳转 / M4A 下载，以及用单集分片模拟的直播 |

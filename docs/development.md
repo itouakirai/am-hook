@@ -41,7 +41,7 @@ The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) need
 | Live | `node tests/run.mjs live [filter]` | a running am-hook, wrapper-lite, access to Apple | no |
 | Rust live | `cargo test --test e2e_test -- --ignored` | wrapper-lite (`AM_HOOK_WRAPPER`, default `http://127.0.0.1:12340`) | no |
 
-`tests/run.mjs` passes the Playwright package to each browser script: `$PLAYWRIGHT`, else `target/pw/node_modules/playwright-core` when present, else `playwright` from `node_modules`. Live scripts read the server from `AM_HOOK_URL` (default `http://127.0.0.1:8888`; the MV and radio scripts default to `http://127.0.0.1:18888` when it is unset). A filter keeps the files whose name contains it, e.g. `node tests/run.mjs ui library`. Every script can also be run directly: `node tests/ui/library_ui.cjs <playwright>`.
+`tests/run.mjs` passes the Playwright package to each browser script: `$PLAYWRIGHT`, else `target/pw/node_modules/playwright-core` when present, else `playwright` from `node_modules`. Live scripts read the server from `AM_HOOK_URL` (default `http://127.0.0.1:8888`). A filter keeps the files whose name contains it, e.g. `node tests/run.mjs ui library`. Every script can also be run directly: `node tests/ui/library_ui.cjs <playwright>`.
 
 Rust unit tests cover the browser media core (PlayReady and Widevine license decryption, CENC/CBCS including the length-preserving in-place path, caption repair, defragmentation), URL parsing, m3u8 parsing, MP4 box patching (including that the in-place wasm path matches the parallel path), the asset table, cache deduplication and the MV endpoints. `crates/joc-core` checks the JOC renderer bit-exactly against am-hook-joc's reference digests on a fixture of real Atmos metadata (Speaker 2.0, binaural, reset, every HRTF field). Offline integration tests also check that Apple CDN URLs are not proxied.
 
@@ -56,6 +56,7 @@ Rust unit tests cover the browser media core (PlayReady and Widevine license dec
 | `automix.cjs` | AutoMix planning from Apple's audio analysis: loudness curves, beats and vocals → overlap, gain and rate |
 | `agent_duet.mjs` | Duet sides of TTML lyrics (`duetSides`, matching AMLL line by line) |
 | `download_core.mjs` | ZIP / ZIP64, iTunes tags, file name templates, album name suffix, quality choice |
+| `motion_art.mjs` | Motion artwork HLS playlist parsing, codec / resolution selection, size estimation and artwork URL template recovery |
 | `throttle.mjs` | Backing off on wrapper-lite rate limiting (429) in `wrapper.js` and the real download scheduler |
 | `player_*.cjs` | Player: artwork, buffering windows, playback mode selection, PCM retries |
 | `mv_hls.cjs`, `mv_captions.cjs` | MV playlists (links, variants, key rotation, byte ranges) and CEA-608 captions |
@@ -93,6 +94,7 @@ These serve `web/` through `tests/support/web.cjs` (the same `/assets/<path>` = 
 | `search_ui.cjs`, `album_ui.cjs`, `playlist_ui.cjs`, `artist_ui.cjs`, `browse_ui.cjs` | Search, album, playlist, artist and browse pages (need access to music.apple.com) |
 | `app_ui.cjs` | Single-page app: playback across navigation, queue, Back / Forward, lyrics |
 | `download_ui.cjs` | Batch downloads: settings, album ZIP tags / cover / lyrics, folder mode, playlists and .m3u8, music videos, cancel / retry; needs wrapper-lite with the cn region |
+| `artwork_live.cjs` | Cover right-click / long-press menu and motion artwork downloads: still cover save, motion artwork variants as progressive MP4s, Shift+right-click native menu, touch long-press sheet, square / tall animated artwork inside album ZIPs (needs `ffprobe` and a cn-region wrapper-lite) |
 | `csp_live.cjs` | The only live test that keeps the page's CSP in force (the others run with `bypassCSP` through `tests/support/playwright-bypass-csp.cjs`, because Playwright's `waitForFunction` evaluates strings): no violations on the main pages, the lyrics view, ALAC and E-AC-3 playback (Workers + WASM); security headers and compression; the manifest; the media-user-token cookie round trip |
 | `for_you_live.cjs` | For You: needs a media-user-token (third argument, `AM_HOOK_MEDIA_USER_TOKEN`, `target/test-media-user-token.txt` or `target/my-media-user-token.txt`); the brick first in Browse Categories, the prompt and dialog without a token, the HttpOnly cookie, poster and cover shelves with local links, See All and Back, a pasted listen-now link, the phone layout, clearing the token |
 | `radio_live.cjs` | Stations: needs a media-user-token from its third argument, `AM_HOOK_MEDIA_USER_TOKEN`, `target/my-media-user-token.txt` or `target/test-media-user-token.txt`; genre and personal stations, Widevine license / playback / seeking / M4A download of an episode, and live radio simulated over its segments |

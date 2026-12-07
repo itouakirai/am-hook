@@ -8,19 +8,12 @@
 
 ### 触发自动编译
 
-当推送带有 `v` 前缀的 tag 时，会自动触发编译：
+当推送带有 `v` 前缀的 tag 时，会自动触发编译（完整版本号与更新日志步骤见下方[发布新版本流程](#发布新版本流程)）：
 
 ```sh
-# 1. 确保代码已提交
-git add -A
-git commit -m "your changes"
-
-# 2. 创建 tag（版本号需要与 Cargo.toml 中一致）
-git tag v0.2.0
-
-# 3. 推送代码和 tag
+git tag vX.Y.Z
 git push origin main
-git push origin v0.2.0
+git push origin vX.Y.Z
 ```
 
 ### 编译产物
@@ -91,10 +84,15 @@ Unix 系统会自动完成更新：
 
 1. 在 `CHANGELOG.md` 与 `CHANGELOG.en.md` 顶部各加一节 `## vX.Y.Z (YYYY-MM-DD)`，按 `### 新功能` / `### 修复` / `### 变更`（英文为 `### New` / `### Fixes` / `### Changed`）整理自上次发布以来的提交
 2. 更新 `Cargo.toml` 的 `version`，以及 `Cargo.lock` 里 `am-hook` 的版本（`cargo check` 会自动改）；`serverless/core.mjs` 的 `VERSION` 改成同一版本（首页页脚显示，`tests/local_wrapper.rs` 会比对）
-3. 提交 `chore: release vX.Y.Z`，打轻量 tag `vX.Y.Z`
-4. 先推送 `main`，再推送 tag
-5. `release.yml` 编译 4 个平台的二进制，并从两份更新日志中按 `## vX.Y.Z` 取出对应小节作为 Release 说明（附上 `.github/RELEASE_TEMPLATE.md` 的「下载」部分）
-6. 用 `gh run list` 确认 **Build Test** 与 Release 都通过：CI 用最新的 stable Rust 跑 `clippy -D warnings`，可能有本地版本还没有的 lint
+3. 若自上次发布以来改动了 Rust 代码，打 tag 前建议用与 CI 一致的最新 stable 工具链跑一次 clippy（避免本地版本较旧漏掉新 lint；不改动默认工具链）：
+   ```sh
+   rustup toolchain install <ci-stable> --profile minimal -c clippy
+   CARGO_TARGET_DIR=target/clippy-ci cargo +<ci-stable> clippy --workspace --all-targets -- -D warnings
+   ```
+4. 提交 `chore: release vX.Y.Z`，打轻量 tag `vX.Y.Z`
+5. 先推送 `main`，再推送 tag
+6. `release.yml` 编译 4 个平台的二进制，并从两份更新日志中按 `## vX.Y.Z` 取出对应小节作为 Release 说明（附上 `.github/RELEASE_TEMPLATE.md` 的「下载」部分）
+7. 用 `gh run list` 确认 **Build Test** 与 Release 都通过：CI 用最新的 stable Rust 跑 `clippy -D warnings`，可能有本地版本还没有的 lint
 
 ## 测试
 

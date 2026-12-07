@@ -1,7 +1,7 @@
 # am-hook 维护手册
 
-> 给所有 AI 编码助手（Codex、Claude Code、Cursor、GitHub Copilot、Gemini CLI 等）与人类维护者的项目说明，遵循
-> [AGENTS.md](https://agents.md) 约定。`CLAUDE.md` 只导入本文件；改规则只改这里。
+> 给所有 AI 编码助手（Codex、Claude Code、Cursor、GitHub Copilot、Gemini CLI、Antigravity 等）与人类维护者的项目说明，遵循
+> [AGENTS.md](https://agents.md) 约定。`CLAUDE.md` 与 `.github/copilot-instructions.md` 均只指向本文件；改规则只改这里。
 
 Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverless 函数）+ 大浏览器应用。服务端只转发 wrapper-lite 与代理 amp-api，
 媒体由浏览器直接从 Apple CDN 获取并在 Worker 里用 wasm 解密。完整说明在 `docs/`：功能 → 文件的对照见
@@ -49,7 +49,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 | 界面文字 | `web/i18n.js`（中英文两份，键名相同） |
 | serverless 部署行为不同 | `serverless/core.mjs`、`vercel.json` 的 rewrites、`scripts/build-static.mjs` |
 
-`player.js` 是一个 IIFE（约 3900 行），用 `grep -n "^  class " web/player/player.js` 看结构：
+`player.js` 是一个 IIFE（约 3900 行），按 `^  class ` 搜索 `web/player/player.js` 看结构：
 `FlacTranscoder` `Ec3Decoder` `JocDecoder`（解码 Worker 的包装）→ `PcmEngine` → `JocEngine` → `JocLiveEngine`，
 `MseEngine`，`AudioClock` `Voice` `Mixer`（过渡），`AmPlayer`（队列、播放条界面，约占后一半）。
 
@@ -67,6 +67,14 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 - 所有响应带 CSP（`src/security.rs`：`script-src 'self' 'wasm-unsafe-eval'`）：不能用内联脚本、`on*=` 属性、`eval`/`new Function`
   或外站脚本。改响应头要同时改 `security.rs`、`serverless/core.mjs` 的 `SECURITY_HEADERS` 与 `vercel.json`（测试比对三处）。
   live 测试经 `tests/support/playwright-bypass-csp.cjs` 绕过 CSP，只有 `csp_live.cjs` 在 CSP 下检查。
+- `web/views/home.html` 不能包含 `/assets/...` 引用（`tests/unit/serverless.mjs` 断言其原样一致，图标用内联 SVG）；
+  被 Node 单元测试 import 的 `web/` 模块顶层不要访问 `matchMedia` 等浏览器全局对象。
+- 浏览器与 API 已知约束：保留 `player.js` 的 `ELEMENT_MIX_FLOOR`（Android Chrome 后台 `<audio>` 音量 0 会立即暂停）；
+  `JocLiveEngine` 保持 `latencyHint: 'interactive'`；`<audio>.captureStream()` 切源后取最后一个 `live` track；
+  `/v1/me/recommendations?name=listen-now` 必填 `timezone` 与 `platform=web`；`amp-api` CN 区搜索常为空，测 CN 曲目先搜 `us` 再查 `/amp/v1/catalog/cn/songs?ids=`。
+- `src/log.rs::user_tag`（FNV-1a 64 高 24 位，单测锁定 `user_tag("") == "cbf29c"`）保持算法稳定，日志不记录明文 token 片段。
+- 前端改动优先查阅 Modern Web Guidance（优先用当前助手的 `modern-web-guidance` skill，否则可用 `npx.cmd -y modern-web-guidance@latest search|retrieve`，不要安装为插件）。
+- **不要提交私有信息**：`target/*media-user-token*.txt`、私有测试 wrapper 地址或本机绝对路径绝不入库。
 - 界面文字中英文都要有；README 与 `docs/` 中英文两份同步更新（`release.zh-CN.md` 只有中文）。
 - 代码注释用中文；提交信息用英文 conventional 格式（`feat(lyrics): …`、`fix(player): …`），功能提交不改 CHANGELOG，
   发布时统一写（见 [docs/release.zh-CN.md](docs/release.zh-CN.md)）。
@@ -93,20 +101,28 @@ node tests/run.mjs live [过滤]                           # AM_HOOK_URL 指向�
 
 - 维护者已把日常维护交给 AI 助手：工作中发现过时的测试、文档或小故障，直接修好并验证，不要只列出来。
 - **提交、推送、打 tag、发布前先征得维护者同意。**
-- 用户明确否决过的方案不要主动重提（例如 MV 下载保留 fMP4 回退、`--amp-proxy` 只支持单个代理不做轮换）。
+- 不要主动重提已否决方案或破坏已确认的产品边界：
+  - MV 下载保留 fMP4 回退（不重提 `moof` pre-scan 流式重写）；`--amp-proxy` 只支持单个代理（不做进程内轮换）；
+  - 歌词目录预览保持单列、中英文两行完整展示、`aspect-ratio: 7/1` + `object-fit: contain`（不做依赖源图布局的裁切）；
+  - ALAC 检测与专辑区域检测弹窗打开后绝不自动发请求；区域检测并发锁死为 1、默认仅查主要地区且「所有地区」不记忆勾选；
+  - 节拍律动禁止对 `<audio>` 用 `createMediaElementSource`（经 `AmPlayer.pulseSource()`）；艺人「查看全部」保持 100/页 + 手动点击「显示更多」（不改无限滚动）。
 - 临时脚本、截图、下载产物放 `target/`（已 gitignore），不要散落在仓库里。
 
-## 维护者的 Windows 环境
+## Windows 环境
 
-维护者在 Windows 上通过 bash 兼容外壳（brush / Git Bash）运行命令，有这些坑：
+**通用注意事项**：
+
+- 优先用 `npx.cmd` / `npm.cmd`（部分外壳直接 `npx` 报 os error 193）；`timeout` 不是 coreutils，等待用 `node -e "setTimeout(()=>{},N)"`。
+- `scripts/build-wasm.sh` 在部分 Windows bash 下找不到 `cargo`，可按脚本步骤手工执行并配合 `npx.cmd -y -p binaryen@123.0.0 wasm-opt`。
+- 临时文件一律用项目相对路径（`target/`），避免使用 `/tmp`（编辑工具与部分外壳看到的 `/tmp` 不一致）。
+
+**使用 brush / Git Bash 时**（PowerShell 不适用以下 bash 语法，按 PowerShell 原生语法执行即可）：
 
 - **不要用 heredoc**（`<<'EOF'`、`<<<`），也不要把内容管道给读 stdin 的命令（`python3 -`、`cat > file`）：会卡到超时。
-  多行内容用编辑工具写成 `target/` 下的文件再运行；`python3 -c` 只用于很短的命令，并加 `</dev/null`。
+  多行内容用编辑工具写成 `target/` 下的文件再运行；`python3 -c` 只用于很短的命令并加 `</dev/null`。
   提交信息写进 `target/commit-msg.txt` 再 `git commit -F target/commit-msg.txt`。
 - `python3 -c "..."` 里的 `${x}`、`>` 会被外壳展开；稍复杂的脚本一律写文件。
-- 用 `npx.cmd` / `npm.cmd`（直接 `npx` 报 os error 193）；`timeout` 不是 coreutils，等待用 `node -e "setTimeout(()=>{},N)"`。
 - `curl -o /dev/null` 即使 HTTP 200 也退出 23，不要在后面接 `&&`。
-- 编辑工具与外壳看到的 `/tmp` 不同，临时文件用项目相对路径（`target/`）。
 
-维护者本地另有一份 AI 经验笔记（测试歌曲/专辑 ID、live 测试脚本、各功能的设计决定与踩坑），放在
-`target/claude-memory/`（不入库，可能不存在）；`MEMORY.md` 是索引。内容是写下时的快照，引用的文件、函数或提交要先核对。
+本地可选的维护者经验笔记与私有环境配置位于 `.ai-memory/`（已 gitignore，可能不存在；入口见 `.ai-memory/MEMORY.md`）或 `AGENTS.local.md`。
+其中的 `archive/` 历史记录为写下时的快照，引用的文件、函数或提交要先核对。
