@@ -1,10 +1,21 @@
 <!--
   电台页（views/station.mjs）：先取电台资源，再按种类换成下面两种模板之一。
     tpl-tracks：个人 / 编辑电台，与歌单页相同的头部与曲目列表（接下来的几首，可以续取）；
-    tpl-stream：直播电台与广播单集，与 MV 页相同的布局（播放器、轨道选择、下载），直播另有当前歌曲与节目表。
+    tpl-stream：直播电台与广播单集：纯音频采用广播封面舞台（is-audio），视频流采用 16:9 影院舞台（is-video），
+      右侧共用简洁的轨道与操作面板；直播另有当前歌曲与分组节目表。
 -->
 <div class="page station-boot" id="boot">
-  <main><div class="alert info" id="boot-alert" aria-live="polite" data-i18n="station.loading"></div></main>
+  <main>
+    <div class="station-boot-skeleton" id="boot-skeleton" aria-hidden="true">
+      <div class="skeleton station-sk-art"></div>
+      <div class="station-sk-lines">
+        <div class="skeleton station-sk-eyebrow"></div>
+        <div class="skeleton station-sk-title"></div>
+        <div class="skeleton station-sk-sub"></div>
+      </div>
+    </div>
+    <div class="alert info sr-only" id="boot-alert" aria-live="polite" data-i18n="station.loading"></div>
+  </main>
 </div>
 
 <template id="tpl-tracks">
@@ -36,78 +47,156 @@
       </section>
 
       <div class="alert info" id="alert" hidden aria-live="polite"></div>
-      <p class="station-hint" id="hint" data-i18n="station.tracksHint" hidden></p>
+
+      <div class="station-queue-head" id="queue-head" hidden>
+        <h2 class="station-queue-title" data-i18n="station.upNext"></h2>
+        <p class="station-hint" id="hint" data-i18n="station.tracksHint" hidden></p>
+      </div>
       <section class="tracklist chart" id="tracks" hidden></section>
-      <div class="station-more-row"><button class="btn" id="more" type="button" hidden data-i18n="station.more"></button></div>
+      <div class="station-more-row"><button class="station-more-btn" id="more" type="button" hidden data-i18n="station.more"></button></div>
     </main>
   </div>
 </template>
 
 <template id="tpl-stream">
-  <div class="mv-ambient" id="ambient" aria-hidden="true"></div>
-  <div class="page mv-page">
+  <div class="page mv-page station-stream-page">
     <main class="mv-layout">
-      <div class="mv-stage">
-        <section class="mv-screen" aria-labelledby="title">
-          <video id="video" controls playsinline preload="none" data-i18n-attr="aria-label=mv.preview"></video>
-          <span class="station-live-badge" id="live-badge" hidden data-i18n="station.liveBadge"></span>
-          <button id="screen-play" class="mv-screen-play" type="button" disabled data-i18n-attr="aria-label=mv.play"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5z"/></svg></button>
-        </section>
-        <section class="mv-info">
-          <div class="mv-thumb station-thumb"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/></svg><img id="artwork" alt="" hidden></div>
-          <div class="mv-info-text">
-            <p class="eyebrow" id="eyebrow"></p>
-            <h1 class="mv-title" id="title">&nbsp;</h1>
-            <p class="mv-artist" id="artist"></p>
-            <div class="song-meta" id="meta"></div>
+      <div class="mv-primary">
+        <div class="station-deck" id="deck">
+          <!-- 视频流舞台（is-video 为 16:9 影院；is-audio 仅在播放后展平为底部音频播放条） -->
+          <div class="mv-screen-wrap station-screen-wrap">
+            <div class="mv-ambient" id="ambient" aria-hidden="true"></div>
+            <section class="mv-screen" id="screen" aria-labelledby="title">
+              <video id="video" controls playsinline preload="none" data-i18n-attr="aria-label=mv.preview"></video>
+              <div class="mv-poster" id="video-poster-wrap">
+                <img id="video-poster" alt="" fetchpriority="high" decoding="async" hidden>
+                <div class="mv-poster-scrim" aria-hidden="true"></div>
+                <button id="screen-play" class="mv-screen-play" type="button" disabled data-i18n-attr="aria-label=mv.play">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5z"/></svg>
+                </button>
+              </div>
+              <span class="station-live-badge" id="live-badge" hidden>
+                <span class="station-live-dot" aria-hidden="true"></span>
+                <span data-i18n="station.liveBadge"></span>
+              </span>
+            </section>
           </div>
-          <a id="apple-link" class="btn mv-apple" target="_blank" rel="noreferrer" hidden>Apple Music<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
-        </section>
-        <p class="station-notes" id="notes" hidden></p>
-        <!-- 直播电台：emsg 里的当前歌曲（链接到歌曲页） -->
-        <section class="station-now" id="now" hidden>
-          <span class="station-now-label" data-i18n="station.nowPlaying"></span>
-          <span class="station-now-text" id="now-text"></span>
-        </section>
-        <!-- 直播电台的节目表（station-events） -->
-        <section class="station-schedule" id="schedule" hidden>
-          <h2 class="station-schedule-title" data-i18n="station.schedule"></h2>
-          <ol class="station-schedule-list" id="schedule-list"></ol>
-        </section>
+
+          <!-- 广播头部：is-audio 时左侧展示大号方形封面与柔光，右侧展示标题、元数据与操作；is-video 时隐藏方形封面 -->
+          <section class="station-deck-head">
+            <div class="station-cover" id="cover-wrap">
+              <div class="station-cover-glow" id="cover-glow" aria-hidden="true"></div>
+              <div class="station-cover-art">
+                <svg class="station-cover-ph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3">
+                  <circle cx="12" cy="12" r="2"/>
+                  <path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/>
+                </svg>
+                <img id="artwork" alt="" fetchpriority="high" decoding="async" hidden>
+              </div>
+            </div>
+
+            <div class="mv-info station-info">
+              <div class="mv-info-text">
+                <div class="station-eyebrow-row" id="eyebrow-row">
+                  <p class="eyebrow" id="eyebrow"></p>
+                </div>
+                <h1 class="mv-title" id="title">&nbsp;</h1>
+                <p class="mv-artist" id="artist"></p>
+                <div class="mv-meta" id="meta"></div>
+              </div>
+              <div class="mv-info-actions" id="header-actions">
+                <a id="apple-link" class="mv-apple" target="_blank" rel="noreferrer" hidden>
+                  <span>Apple Music</span>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>
+                </a>
+              </div>
+            </div>
+          </section>
+
+          <p class="station-notes" id="notes" hidden></p>
+        </div>
       </div>
+
       <aside class="mv-panel" aria-labelledby="quality-title">
         <div class="mv-panel-head">
-          <div><h2 id="quality-title" data-i18n="station.quality"></h2><p class="mv-selection" id="selection">—</p></div>
-          <span class="badge" id="kind-badge"></span>
+          <div>
+            <h2 id="quality-title" data-i18n="station.quality"></h2>
+            <p class="mv-selection" id="selection">—</p>
+          </div>
+          <span class="badge mv-kind-pill" id="kind-badge"></span>
         </div>
         <div id="error" class="alert error" role="alert" hidden></div>
         <div class="station-token" id="token-box" hidden>
-          <p id="token-text"></p>
-          <button class="btn" id="token-edit" type="button" data-i18n="station.tokenSet"></button>
+          <div class="station-token-body">
+            <svg class="station-token-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <p id="token-text"></p>
+          </div>
+          <button class="mv-btn mv-btn-secondary station-token-action" id="token-edit" type="button" data-i18n="station.tokenSet"></button>
         </div>
         <div class="mv-tracks">
-          <fieldset id="video-tracks" class="mv-select" disabled><legend><span data-i18n="mv.video"></span><span class="mv-count" id="video-count">—</span></legend>
-            <button id="video-trigger" class="mv-trigger" type="button" aria-expanded="false" aria-controls="videos"><span class="mv-trigger-value" id="video-value"><span class="mv-trigger-empty" data-i18n="mv.loading"></span></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+          <fieldset id="video-tracks" class="mv-select" disabled>
+            <legend><span data-i18n="mv.video"></span><span class="mv-count" id="video-count">—</span></legend>
+            <button id="video-trigger" class="mv-trigger" type="button" aria-expanded="false" aria-controls="videos">
+              <span class="mv-trigger-value" id="video-value"><span class="mv-trigger-empty" data-i18n="mv.loading"></span></span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
             <div class="mv-options" id="videos" hidden></div>
           </fieldset>
-          <fieldset id="audio-tracks" class="mv-select" disabled><legend><span data-i18n="mv.audio"></span><span class="mv-count" id="audio-count">—</span></legend>
-            <button id="audio-trigger" class="mv-trigger" type="button" aria-expanded="false" aria-controls="audios"><span class="mv-trigger-value" id="audio-value"><span class="mv-trigger-empty" data-i18n="mv.loading"></span></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+          <fieldset id="audio-tracks" class="mv-select" disabled>
+            <legend><span data-i18n="mv.audio"></span><span class="mv-count" id="audio-count">—</span></legend>
+            <button id="audio-trigger" class="mv-trigger" type="button" aria-expanded="false" aria-controls="audios">
+              <span class="mv-trigger-value" id="audio-value"><span class="mv-trigger-empty" data-i18n="mv.loading"></span></span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
             <div class="mv-options" id="audios" hidden></div>
           </fieldset>
         </div>
         <div class="mv-dock">
           <div class="mv-actions">
-            <button id="play" class="btn btn-primary" type="button" disabled><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="m7 4 14 8-14 8z"/></svg><span data-i18n="station.play"></span></button>
-            <button id="download" class="btn" type="button" disabled><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg><span id="download-label" data-i18n="mv.download"></span></button>
+            <button id="play" class="mv-btn mv-btn-primary" type="button" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>
+              <span data-i18n="station.play"></span>
+            </button>
+            <button id="download" class="mv-btn mv-btn-secondary" type="button" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+              <span id="download-label" data-i18n="mv.download"></span>
+            </button>
           </div>
           <div class="mv-feedback" id="feedback" data-state="loading">
-            <div class="mv-status-row"><span class="mv-state-dot" aria-hidden="true"></span><p id="status" role="status" aria-live="polite"></p><button id="cancel" class="btn" type="button" hidden data-i18n="mv.cancel"></button><a id="save" class="btn" hidden data-i18n="mv.save"></a></div>
+            <div class="mv-status-row">
+              <span class="mv-state-dot" aria-hidden="true"></span>
+              <p id="status" role="status" aria-live="polite"></p>
+              <button id="cancel" class="mv-pill-btn" type="button" hidden data-i18n="mv.cancel"></button>
+              <a id="save" class="mv-pill-btn mv-pill-accent" hidden data-i18n="mv.save"></a>
+            </div>
             <progress id="progress" max="1" value="0" hidden data-i18n-attr="aria-label=mv.download"></progress>
           </div>
           <p class="hint" id="hint"></p>
         </div>
       </aside>
+
+      <div class="mv-secondary station-secondary">
+        <!-- 直播电台：emsg 里的当前歌曲（链接到歌曲页） -->
+        <section class="station-now" id="now" hidden>
+          <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <div class="station-now-body">
+            <span class="station-now-label" data-i18n="station.nowPlaying"></span>
+            <span class="station-now-text" id="now-text"></span>
+          </div>
+        </section>
+
+        <!-- 直播电台的节目表（station-events） -->
+        <section class="station-schedule" id="schedule" hidden aria-labelledby="schedule-title">
+          <h2 class="media-section-title" id="schedule-title" data-i18n="station.schedule"></h2>
+          <ol class="station-schedule-list" id="schedule-list"></ol>
+        </section>
+
+        <!-- 电台 / 单集信息卡片 -->
+        <section class="media-info" id="info" hidden aria-labelledby="info-title">
+          <h2 class="media-section-title" id="info-title" data-i18n="song.info"></h2>
+          <dl class="media-facts" id="facts"></dl>
+        </section>
+      </div>
     </main>
-    <footer class="footer"><span data-i18n="footer.tagline"></span><span data-i18n="footer.note"></span></footer>
   </div>
 </template>

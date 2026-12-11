@@ -1,62 +1,243 @@
-/* 电台页（views/station.mjs，样式都限定在 .station-page 下）：个人 / 编辑电台沿用歌单页（.album-page），
-   直播电台与广播单集沿用 MV 页（.mv-body，mv.css） */
-.station-page .station-boot { padding-top: 24px; }
+/* 电台页（views/station.mjs，样式均限定在 .station-page 下）：
+   - 个人 / 编辑电台（.station-tracks）：沿用专辑 / 歌单头部，补足「接下来的歌曲」区块层次与胶囊翻页按钮；
+   - 直播电台与广播单集（.station-stream）：纯音频使用广播封面舞台（.is-audio），视频流沿用 MV 16:9 影院（.is-video）。 */
 
-/* 个人 / 编辑电台 */
-.station-page .station-eyebrow {
-  margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+/* ---------- 载入骨架 ---------- */
+.station-page .station-boot { padding-top: 28px; }
+.station-page .station-boot-skeleton {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 24px 32px;
 }
-.station-page.joe-light .station-eyebrow { color: rgba(0, 0, 0, .6); }
-.station-page .station-hint { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
-.station-page .station-hint[hidden] { display: none; }
-.station-page .station-more-row { display: flex; justify-content: center; margin: 18px 0 8px; }
-.station-page .station-token-btn { margin-left: 8px; height: 28px; padding: 0 12px; font-size: 12px; vertical-align: middle; }
+.station-page .station-boot-skeleton[hidden] { display: none; }
+.station-page .station-sk-art { width: 200px; height: 200px; border-radius: 14px; flex: 0 0 auto; }
+.station-page .station-sk-lines { flex: 1 1 240px; display: grid; gap: 10px; }
+.station-page .station-sk-eyebrow { width: 96px; height: 14px; }
+.station-page .station-sk-title { width: min(360px, 85%); height: 32px; }
+.station-page .station-sk-sub { width: min(220px, 60%); height: 18px; }
 
-/* 直播电台与广播单集 */
+/* ---------- 个人 / 编辑电台（tpl-tracks） ---------- */
+.station-page .station-eyebrow {
+  margin: 0 0 5px; font-size: 12px; line-height: 1.3; font-weight: 600;
+  letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+}
+.station-page.joe-light .station-eyebrow { color: rgba(0, 0, 0, .66); }
+
+.station-page .station-queue-head {
+  margin: 28px 0 10px; padding: 0 10px; display: flex; flex-direction: column; gap: 3px;
+}
+.station-page .station-queue-head[hidden] { display: none; }
+.station-page .station-queue-title {
+  margin: 0; font-size: 20px; line-height: 1.25; font-weight: 700; letter-spacing: -.01em;
+}
+.station-page .station-hint { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.station-page .station-hint[hidden] { display: none; }
+
+.station-page .station-more-row { display: flex; justify-content: center; margin: 22px 0 12px; }
+.station-page .station-more-btn {
+  min-height: 40px; padding: 0 22px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text);
+  font-size: 14px; font-weight: 600; transition: background-color .15s ease, border-color .15s ease, transform .14s ease;
+}
+.station-page .station-more-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 11%, transparent);
+  border-color: color-mix(in srgb, var(--text) 24%, transparent);
+}
+.station-page .station-more-btn:active:not(:disabled) { transform: scale(.975); }
+.station-page .station-more-btn:disabled { opacity: .45; cursor: default; }
+.station-page .station-more-btn[hidden] { display: none; }
+.station-page .station-token-btn { margin-left: 8px; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12px; vertical-align: middle; }
+
+/* ---------- 直播电台与广播单集：纯音频广播舞台（.is-audio） ---------- */
+.station-page .station-deck { display: flex; flex-direction: column; }
+
+.station-page .is-audio .station-deck {
+  position: relative; padding: 24px; border-radius: 20px;
+  background: var(--media-card); border: 1px solid var(--media-border);
+}
+.station-page .is-audio .station-deck-head {
+  order: 1; display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 24px; align-items: center;
+}
+.station-page .is-audio .station-cover {
+  position: relative; z-index: 0; width: 168px; aspect-ratio: 1;
+}
+.station-page .is-audio .station-cover-glow {
+  position: absolute; inset: 8% 4% -10%; z-index: -1; border-radius: 20px; pointer-events: none;
+  background: var(--art, none) center / cover no-repeat; filter: blur(26px) saturate(1.8);
+  opacity: 0; transition: opacity .6s ease;
+}
+.station-page .is-audio .station-cover-glow.on { opacity: .42; }
+.station-page .is-audio .station-cover-art {
+  position: relative; width: 100%; height: 100%; border-radius: 14px; overflow: hidden;
+  display: grid; place-items: center; color: var(--text);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--text) 9%, var(--media-control)), var(--media-control));
+  box-shadow: 0 14px 32px -12px rgba(0, 0, 0, .28), 0 0 0 1px var(--media-border);
+}
+.station-page .is-audio .station-cover-ph {
+  width: 112px; height: 112px; opacity: .12; pointer-events: none;
+}
+.station-page .is-audio .station-cover-art img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.station-page .is-audio .station-cover-art img[hidden] { display: none; }
+/* 封面上的 Clear Liquid Glass 播放钮（纯音频状态） */
+.station-page .is-audio .station-cover-art .mv-screen-play {
+  position: absolute; inset: 0; margin: auto; width: 54px; height: 54px;
+}
+.station-page .is-audio .station-cover-art .mv-screen-play svg { width: 22px; height: 22px; }
+
+.station-page .is-audio .station-info {
+  margin-top: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
+}
+.station-page .is-audio .station-info .mv-info-text { flex: none; width: 100%; }
+.station-page .is-audio .station-notes {
+  order: 2; max-width: none; margin: 18px 0 0; padding-top: 16px; border-top: 1px solid var(--media-border);
+}
+
+/* 纯音频的原生媒体播放条：未播放前隐藏（避免巨大黑框或失活进度条），播放后在舞台底部展开为 54px 播放条 */
+.station-page .is-audio .station-screen-wrap { order: 3; margin-top: 18px; }
+.station-page .is-audio .station-deck:not(.is-playing) .station-screen-wrap { display: none; }
+.station-page .is-audio .mv-ambient,
+.station-page .is-audio .mv-poster { display: none; }
+.station-page .is-audio .mv-screen {
+  aspect-ratio: auto; max-height: none; border-radius: 12px;
+  background: var(--media-control); box-shadow: 0 0 0 1px var(--media-border);
+}
+.station-page .is-audio .mv-screen video {
+  width: 100%; height: 54px; display: block; background: transparent;
+}
+
+/* ---------- 直播电台与广播单集：视频流影院舞台（.is-video） ---------- */
+.station-page .is-video .station-cover { display: none; }
+.station-page .is-video .station-deck-head { display: block; }
+.station-page .is-video .station-live-badge {
+  position: absolute; left: 14px; top: 14px; z-index: 3;
+}
+
+/* ---------- 直播徽标（带圆点图形 + 文字，不单靠颜色） ---------- */
+.station-page .station-eyebrow-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.station-page .station-eyebrow-row .eyebrow { margin: 0; }
 .station-page .station-live-badge {
-  position: absolute; left: 14px; top: 14px; padding: 3px 9px; border-radius: 6px;
-  background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .06em; pointer-events: none;
+  height: 22px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; border-radius: 999px;
+  background: var(--media-cta); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .05em; pointer-events: none;
 }
 .station-page .station-live-badge[hidden] { display: none; }
-.station-page .station-notes { margin: 14px 2px 0; font-size: 14px; line-height: 1.55; color: var(--muted); white-space: pre-line; }
+.station-page .station-live-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto;
+  animation: station-live-pulse 1.6s ease-in-out infinite;
+}
+@keyframes station-live-pulse { 50% { opacity: .35; } }
+
+.station-page .station-notes {
+  max-width: 65ch; margin: 16px 0 0; font-size: 14px; line-height: 1.6; color: var(--muted); white-space: pre-line;
+}
 .station-page .station-notes[hidden] { display: none; }
 
+.station-page .station-secondary { display: flex; flex-direction: column; gap: 24px; }
+/* ---------- 当前正在播放的歌曲（emsg） ---------- */
 .station-page .station-now {
-  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 16px; padding: 12px 14px;
-  border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); font-size: 14px;
+  display: flex; align-items: center; gap: 14px; padding: 14px 16px;
+  border: 1px solid var(--media-border); border-radius: 14px; background: var(--media-card);
 }
 .station-page .station-now[hidden] { display: none; }
-.station-page .station-now-label { font-size: 12px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
-.station-page .station-now-text { min-width: 0; overflow-wrap: anywhere; }
-.station-page .station-now-text a { color: inherit; }
+.station-page .station-now .eq { height: 16px; flex: 0 0 auto; color: var(--accent); }
+.station-page .station-now-body { min-width: 0; display: grid; gap: 2px; }
+.station-page .station-now-label {
+  font-size: 11px; font-weight: 700; color: var(--media-accent-text); text-transform: uppercase; letter-spacing: .05em;
+}
+.station-page .station-now-text { min-width: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.station-page .station-now-text a { color: var(--text); text-decoration: none; }
+.station-page .station-now-text a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
-.station-page .station-schedule { margin-top: 22px; }
+/* ---------- 节目表：Apple 分组列表 ---------- */
+.station-page .station-schedule { margin-top: 0; }
 .station-page .station-schedule[hidden] { display: none; }
-.station-page .station-schedule-title { margin: 0 0 10px; font-size: 17px; font-weight: 700; }
-.station-page .station-schedule-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.station-page .station-schedule-list {
+  list-style: none; margin: 0; padding: 6px; display: grid; gap: 2px;
+  border: 1px solid var(--media-border); border-radius: 16px; background: var(--media-card);
+}
 .station-page .station-event {
-  display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: center;
-  padding: 8px; border-radius: 12px; border: 1px solid transparent;
+  position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; align-items: center;
+  padding: 10px; border: 1px solid transparent; border-radius: 11px; transition: background-color .14s ease;
 }
-.station-page .station-event.on-air { border-color: var(--line); background: var(--surface-2); }
+.station-page .station-event + .station-event::before {
+  content: ""; position: absolute; top: -1px; left: 136px; right: 12px; height: 1px; background: var(--media-border);
+}
+.station-page .station-event.on-air {
+  background: color-mix(in srgb, var(--accent) 7%, var(--media-control));
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.station-page .station-event.on-air::before,
+.station-page .station-event.on-air + .station-event::before { opacity: 0; }
 .station-page .station-event img, .station-page .station-event .ph {
-  width: 96px; aspect-ratio: 16 / 9; border-radius: 8px; object-fit: cover; background: var(--surface-3); display: block;
+  width: 112px; aspect-ratio: 16 / 9; border-radius: 8px; object-fit: cover;
+  background: color-mix(in srgb, var(--text) 7%, transparent); display: block;
+  outline: 1px solid var(--media-border); outline-offset: -1px;
 }
-.station-page .station-event-text { display: grid; gap: 2px; min-width: 0; }
-.station-page .station-event-text strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.station-page .station-event-text small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.station-page .station-event-time { font-size: 12px; color: var(--muted); }
-.station-page .station-event.on-air .station-event-time { color: var(--accent); font-weight: 600; }
+.station-page .station-event-text { display: grid; gap: 3px; min-width: 0; }
+.station-page .station-event-text strong {
+  font-size: 15px; line-height: 1.3; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.station-page .station-event-text small {
+  font-size: 13px; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.station-page .station-event-time {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.station-page .station-event.on-air .station-event-time { color: var(--media-accent-text); font-weight: 700; }
 
+/* ---------- media-user-token 面板提示 ---------- */
 .station-page .station-token {
-  margin-top: 14px; padding: 11px 13px; border-radius: 9px; border: 1px solid var(--line);
-  background: var(--info-soft); font-size: 13px; display: grid; gap: 10px; justify-items: start;
+  margin: 14px 16px 0; padding: 14px; border-radius: 12px; border: 1px solid var(--media-border);
+  background: var(--media-control); font-size: 13px; display: grid; gap: 12px;
 }
 .station-page .station-token[hidden] { display: none; }
-.station-page .station-token p { margin: 0; }
+.station-page .station-token-body { display: flex; align-items: flex-start; gap: 10px; }
+.station-page .station-token-icon { width: 18px; height: 18px; flex: 0 0 auto; margin-top: 2px; color: var(--accent); }
+.station-page .station-token p { margin: 0; color: var(--text); line-height: 1.45; }
+.station-page .station-token-action { width: 100%; min-height: 38px; }
 .station-page .mv-select[hidden] { display: none; }
 
+/* ---------- 响应式适配 ---------- */
+@container (max-width: 560px) {
+  .station-page .is-audio .station-deck { padding: 18px; }
+  .station-page .is-audio .station-deck-head {
+    grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; gap: 18px;
+  }
+  .station-page .is-audio .station-cover { width: 164px; }
+  .station-page .is-audio .station-info { align-items: center; }
+  .station-page .is-audio .station-eyebrow-row,
+  .station-page .is-audio .mv-meta,
+  .station-page .is-audio .mv-info-actions { justify-content: center; }
+  .station-page .is-audio .station-notes { text-align: start; }
+}
 @media (max-width: 483px) {
-  .station-page .station-event { grid-template-columns: 72px minmax(0, 1fr); }
-  .station-page .station-event img, .station-page .station-event .ph { width: 72px; }
+  /* 纯音频页在手机顶栏下方保留 16px 呼吸间距（视频流沿用 mv/style.css 紧贴顶栏全宽影院） */
+  .station-page .page.mv-page.is-audio {
+    padding-top: calc(52px + env(safe-area-inset-top) + 16px);
+  }
+  .station-page .station-event { grid-template-columns: 84px minmax(0, 1fr); gap: 12px; }
+  .station-page .station-event + .station-event::before { left: 106px; }
+  .station-page .station-event img, .station-page .station-event .ph { width: 84px; }
+}
+@media (prefers-contrast: more) {
+  .station-page .is-audio .station-cover-glow { display: none; }
+  .station-page .is-audio .station-deck,
+  .station-page .station-now,
+  .station-page .station-schedule-list,
+  .station-page .station-token { border-color: var(--text); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .station-page .station-live-dot,
+  .station-page .station-now .eq i { animation: none !important; }
+  .station-page .is-audio .station-cover-glow,
+  .station-page .station-more-btn { transition: none; }
+}
+@media (forced-colors: active) {
+  .station-page .is-audio .station-deck,
+  .station-page .station-now,
+  .station-page .station-schedule-list,
+  .station-page .station-more-btn { border: 1px solid CanvasText; }
+  .station-page .station-event.on-air { border: 2px solid Highlight; }
 }

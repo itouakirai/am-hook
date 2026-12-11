@@ -1,8 +1,8 @@
 // 电台页（/https://music.apple.com/{cc}/station/{slug}/ra.{id}），由 app.mjs 挂载。官网点电台是直接播放，这里给每个电台一个页面：
 //   个人 / 编辑电台（playParams.format = tracks）：与歌单页相同的头部与曲目列表，内容是电台「接下来的几首」，
 //     可以换一批、加载更多，播放到队尾时自动续上（AmPlayer.playQueue 的 more）；
-//   直播电台与广播单集（format = stream）：与 MV 页相同的布局，用 mv/radio.mjs 播放；广播单集可以下载（音频为 M4A，视频为 MP4），
-//     直播电台显示当前歌曲（emsg）与节目表。
+//   直播电台与广播单集（format = stream）：纯音频采用广播封面舞台，视频流采用 16:9 影院舞台，用 mv/radio.mjs 播放；
+//     广播单集可以下载（音频为 M4A，视频为 MP4），直播电台显示当前歌曲（emsg）与节目表。
 // 这些接口需要用户的 media-user-token（见 station.mjs）：第一次打开电台页时请用户填写。
 import { createActions, setPlayButton, ICON as ACTION_ICON, playable, targetOf, songEntry, pagePath, artistLinks, albumPathOf, localPath } from './actions.mjs';
 import { createDetailHeader } from './detail-header.mjs';
@@ -76,8 +76,11 @@ export function mount(ctx) {
 
   function bootAlert(kind, message) {
     const a = $('boot-alert');
+    const sk = $('boot-skeleton');
     if (!a) return;
-    a.className = `alert ${kind}`;
+    const isErr = kind === 'error';
+    if (sk) sk.hidden = isErr;
+    a.className = isErr ? `alert ${kind}` : `alert ${kind} sr-only`;
     a.textContent = message;
   }
 
@@ -226,14 +229,16 @@ function mountTracks({ signal, player, navigate, toast }, $) {
     // 与排行榜歌单相同，带序号列
     $('tracks').classList.add('chart');
     $('tracks').replaceChildren(...tracks.map(trackRow));
-    $('tracks').hidden = !tracks.length;
-    $('hint').hidden = !tracks.length;
-    $('more').hidden = !tracks.length;
+    const has = tracks.length > 0;
+    $('tracks').hidden = !has;
+    $('queue-head').hidden = !has;
+    $('hint').hidden = !has;
+    $('more').hidden = !has;
     $('play-all').disabled = !songs().length;
     $('refresh').disabled = busy;
     $('more').disabled = busy;
     moreBtn.disabled = false;
-    $('sub').textContent = tracks.length ? t('station.count', { n: tracks.length }) : '';
+    $('sub').textContent = has ? t('station.count', { n: tracks.length }) : '';
     syncRows(player.current, !player.transport().paused);
   }
 
@@ -246,6 +251,7 @@ function mountTracks({ signal, player, navigate, toast }, $) {
     tracks.push(...fresh);
     $('tracks').append(...fresh.map((track, i) => trackRow(track, start + i)));
     $('tracks').hidden = false;
+    $('queue-head').hidden = false;
     $('hint').hidden = false;
     $('more').hidden = false;
     $('play-all').disabled = !songs().length;
@@ -327,10 +333,12 @@ function mountTracks({ signal, player, navigate, toast }, $) {
   };
 }
 
-/* ---------- 直播电台与广播单集：MV 页的布局 ---------- */
+/* ---------- 直播电台与广播单集：音频广播舞台 / 视频影院舞台 ---------- */
 
-function mountStream({ signal, player: music }, $) {
+function mountStream({ root, signal, player: music, navigate, toast }, $) {
   document.body.classList.add('mv-body', 'station-stream');
+  const page = root.querySelector('.station-stream-page');
+  const actions = createActions({ signal, player: music, navigate, toast });
   let station = null, kind = null, country = 'us', id = '';
   /** playAssets 的结果与 openRadio 列出的轨道 */
   let asset = null, radio = null, selectedVideo = null, selectedAudio = null;
@@ -342,6 +350,20 @@ function mountStream({ signal, player: music }, $) {
     'mv.ready': 'idle', 'station.ready': 'idle', 'mv.playing': 'ok', 'station.onAir': 'ok', 'mv.pressPlay': 'ok', 'mv.complete': 'ok',
     'station.completeM4a': 'ok', 'mv.failed': 'error',
     'station.tokenNeeded': 'error' };
+
+  const appleHref = () => (station?.attributes?.url) || `https://music.apple.com/${country}/station/${id}`;
+  const moreBtn = actions.headerMenu(() => (station ? {
+    target: { kind: 'station', href: location.pathname, apple: appleHref(), name: station.attributes.name || id, country },
+    tail: [{ icon: ACTION_ICON.apple, label: t('song.openApple'), onSelect: () => window.open(appleHref(), '_blank', 'noopener') }],
+  } : null));
+  moreBtn.disabled = true;
+  $('header-actions').append(moreBtn);
+  const labelApple = () => {
+    const link = $('apple-link');
+    link.title = t('song.openApple');
+    link.setAttribute('aria-label', t('song.openApple'));
+  };
+  labelApple();
 
   function status(key, vars) {
     statusKey = key; statusVars = vars; $('status').textContent = t(key, vars);
@@ -357,12 +379,19 @@ function mountStream({ signal, player: music }, $) {
     $('download').disabled = !ready || !downloadable();
     $('download').hidden = live();
     $('screen-play').disabled = !ready; $('screen-play').hidden = !!playback;
+    $('screen').classList.toggle('is-playing', !!playback);
+    $('deck').classList.toggle('is-playing', !!playback);
     $('video-tracks').disabled = busy || !radio || radio.videos.length < 2; $('audio-tracks').disabled = busy || !radio || radio.audios.length < 2;
     if (busy) setOpen(null, false);
     $('cancel').hidden = !busy;
   }
-  function stopPlayback() { playback?.stop(); playback = null; $('screen-play').hidden = false; $('live-badge').hidden = true; }
-  function badge(text, cls = '') { return el('span', { className: `badge ${cls}`.trim(), textContent: text }); }
+  function stopPlayback() {
+    playback?.stop(); playback = null;
+    $('screen-play').hidden = false;
+    $('screen').classList.remove('is-playing');
+    $('deck').classList.remove('is-playing');
+    $('live-badge').hidden = true;
+  }
 
   /* ---------- 轨道选择（与 MV 页相同的下拉） ---------- */
   function videoTag(track) {
@@ -438,13 +467,34 @@ function mountStream({ signal, player: music }, $) {
     controls();
   }
 
+  /* ---------- 按纯音频 / 视频调整舞台布局 ---------- */
+  function syncMediaLayout() {
+    const isVideo = !!kind && !!kind.video;
+    page.classList.toggle('is-video', isVideo);
+    page.classList.toggle('is-audio', !isVideo);
+    page.classList.toggle('is-live', live());
+    page.classList.toggle('is-episode', !live());
+    // 纯音频电台：播放钮叠在方形封面上，直播徽标在眉题旁，<video> 隐藏全屏按钮作为纯音频播放条
+    if (isVideo) {
+      $('video').removeAttribute('controlslist');
+      $('video-poster-wrap').append($('screen-play'));
+      $('screen').append($('live-badge'));
+    } else {
+      $('video').setAttribute('controlslist', 'nofullscreen');
+      $('video').removeAttribute('poster');
+      $('cover-wrap').querySelector('.station-cover-art').append($('screen-play'));
+      $('eyebrow-row').append($('live-badge'));
+    }
+  }
+
   /* ---------- 电台信息 ---------- */
   function renderInfo() {
     const a = station.attributes;
+    syncMediaLayout();
     document.title = `${a.name || id} · am-hook`;
-    $('eyebrow').textContent = kindLabel(station, kind).toUpperCase();
+    $('eyebrow').textContent = kindLabel(station, kind);
     $('kind-badge').textContent = kindLabel(station, kind);
-    $('title').textContent = a.name || id;
+    $('title').replaceChildren(a.name || id, a.contentRating === 'explicit' ? el('span', { className: 'explicit', textContent: 'E', title: t('search.explicit') }) : '');
     // 副标题：广播单集为所属节目（radio-show，链接到本站策展人页），直播电台为提供方
     const show = rel(station, 'radio-show').find((r) => r.attributes);
     const showPath = show && (localPath(show.attributes.url) || (/^\d+$/.test(show.id) ? `/https://music.apple.com/${country}/curator/_/${show.id}` : ''));
@@ -452,28 +502,51 @@ function mountStream({ signal, player: music }, $) {
     $('artist').replaceChildren(show ? (showPath ? el('a', { href: showPath, textContent: show.attributes.name }) : show.attributes.name)
       : a.stationProviderName || notes.tagline || 'Apple Music');
     const seconds = Math.floor((a.durationInMillis || 0) / 1000);
-    $('meta').replaceChildren(...[
-      a.airTime && formatRange(a.airTime.start, a.airTime.end),
-      seconds > 0 ? formatTime(seconds) : '',
-      a.contentRating === 'explicit' ? 'E' : '',
-      `ID ${id}`,
-    ].filter(Boolean).map((value) => badge(value)));
+    const duration = seconds > 0 ? formatTime(seconds) : '';
+    const airRange = a.airTime ? formatRange(a.airTime.start, a.airTime.end) : '';
+    const metaParts = [airRange, duration].filter(Boolean);
+    $('meta').replaceChildren(...metaParts.flatMap((part, i) => (i ? [el('span', { className: 'mv-meta-sep', ariaHidden: 'true', textContent: '·' }), part] : [part])));
     $('notes').hidden = !notes.standard;
     $('notes').textContent = notes.standard;
-    $('apple-link').href = a.url || `https://music.apple.com/${country}/station/${id}`;
+    $('apple-link').href = appleHref();
     $('apple-link').hidden = false;
+    moreBtn.disabled = false;
     $('hint').textContent = t(live() ? 'station.liveHint' : kind.video ? 'station.videoHint' : 'station.episodeHint');
     $('download-label').textContent = t(kind.video ? 'mv.download' : 'station.downloadM4a');
     $('save').textContent = t(kind.video ? 'mv.save' : 'station.saveM4a');
+
+    // 信息卡片：所属节目 / 提供方、播出时间、时长、Station ID
+    const facts = [];
+    if (show) facts.push([t('station.show'), showPath ? el('a', { href: showPath, textContent: show.attributes.name }) : show.attributes.name]);
+    else if (a.stationProviderName) facts.push([t('station.provider'), a.stationProviderName]);
+    if (airRange) facts.push([t('station.airTime'), airRange]);
+    if (duration) facts.push([t('song.duration'), duration]);
+    if (id) facts.push(['Station ID', id, true]);
+    $('facts').replaceChildren(...facts.map(([label, value, mono]) => el('div', { className: 'media-fact' },
+      el('dt', { textContent: label }), el('dd', { className: mono ? 'mono' : '' }, value))));
+    $('info').hidden = !facts.length;
+
     const cover = (a.editorialArtwork && (a.editorialArtwork.subscriptionCover || a.editorialArtwork.staticDetailSquare)) || a.artwork;
     const art = artUrl(cover, 600);
     if (art) {
       $('artwork').src = art; $('artwork').hidden = false;
-      // 视频的海报为宽幅封面，音频电台为方形封面（播放时一直显示）
-      const wide = a.editorialArtwork && (a.editorialArtwork.superHeroWide || a.editorialArtwork.subscriptionHero);
-      $('video').poster = wide ? artUrl(wide, 1600, 900, 'sr') : art;
-      $('artwork').onload = () => { $('ambient').style.setProperty('--art', `url("${art}")`); $('ambient').classList.add('on'); };
+      $('cover-wrap').dataset.artworkName = a.name || id;
+      $('artwork').onload = () => {
+        $('cover-glow').style.setProperty('--art', `url("${art}")`);
+        $('cover-glow').classList.add('on');
+        $('ambient').style.setProperty('--art', `url("${art}")`);
+        $('ambient').classList.add('on');
+      };
       $('artwork').onerror = () => { $('artwork').hidden = true; };
+      if (kind.video) {
+        const wide = a.editorialArtwork && (a.editorialArtwork.superHeroWide || a.editorialArtwork.subscriptionHero);
+        const poster = wide ? artUrl(wide, 1600, 900, 'sr') : art;
+        $('video').poster = poster;
+        $('video-poster').src = poster;
+        $('video-poster').hidden = false;
+        $('video-poster-wrap').dataset.artworkName = a.name || id;
+        $('video-poster').onerror = () => { $('video-poster').hidden = true; };
+      }
     }
     renderSchedule();
     controls();
@@ -488,13 +561,16 @@ function mountStream({ signal, player: music }, $) {
     $('schedule-list').replaceChildren(...events.slice(0, 12).map((e) => {
       const a = e.attributes;
       const onAir = Date.parse(a.startTime) <= now;
-      const art = artUrl(a.heroArtwork || a.artwork, 160, 90, 'sr');
+      const art = artUrl(a.heroArtwork || a.artwork, 224, 126, 'sr');
       const description = a.description && (a.description.standard || a.description.short);
+      const timeLabel = onAir
+        ? el('span', { className: 'station-event-time' }, el('span', { className: 'station-live-dot', ariaHidden: 'true' }), t('station.onAirNow'))
+        : el('span', { className: 'station-event-time', textContent: formatRange(a.startTime, a.endTime) });
       return el('li', { className: `station-event${onAir ? ' on-air' : ''}` },
-        art ? el('img', { src: art, alt: '', loading: 'lazy', decoding: 'async', onerror: (e) => e.target.replaceWith(el('span', { className: 'ph' })) })
+        art ? el('img', { src: art, alt: '', loading: 'lazy', decoding: 'async', onerror: (ev) => ev.target.replaceWith(el('span', { className: 'ph' })) })
           : el('span', { className: 'ph' }),
         el('span', { className: 'station-event-text' },
-          el('span', { className: 'station-event-time', textContent: onAir ? t('station.onAirNow') : formatRange(a.startTime, a.endTime) }),
+          timeLabel,
           el('strong', { textContent: a.title || '' }),
           description ? el('small', { textContent: plainText(description) }) : null));
     }));
@@ -637,6 +713,7 @@ function mountStream({ signal, player: music }, $) {
       if (first) prepare();
     },
     relabel() {
+      labelApple();
       status(statusKey, statusVars);
       if (station) renderInfo();
       renderTracks();

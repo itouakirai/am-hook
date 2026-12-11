@@ -4,12 +4,33 @@
 import { parseMaster, recommendedAudio } from '/assets/mv/hls.mjs';
 import { fetchMaster, Playback, DirectPlayback, downloadMV, downloadDirect, mime, collectGarbage } from '/assets/mv/engine.mjs';
 import { mvTags } from '/assets/download/downloads.mjs';
+import { createActions, targetOf, pagePath, albumPathOf, ICON as ACTION_ICON } from './actions.mjs';
+import { artUrl } from '../amp.mjs';
+
+const { formatTime } = window.AmHook;
 const { t } = AmI18n;
 
 export const bodyClass = 'mv-body';
 export const styles = ['/assets/mv/style.css'];
 
-export function mount({ root, url, signal, player: music, onLangChange }) {
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
+  return node;
+}
+
+function plainText(html) {
+  return html ? new DOMParser().parseFromString(html, 'text/html').body.textContent.trim() : '';
+}
+
+function formatDate(raw) {
+  if (!raw) return '';
+  const date = new Date(raw.includes('T') ? raw : `${raw}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return raw;
+  return new Intl.DateTimeFormat(AmI18n.lang === 'zh' ? 'zh-CN' : 'en-US', { dateStyle: 'long' }).format(date);
+}
+
+export function mount({ root, url, signal, player: music, navigate, toast, onLangChange }) {
   document.title = 'am-hook · MV';
   const $ = id => root.querySelector(`#${id}`);
   // 与 song 页一致：/https://music.apple.com/{cc}/music-video/{slug}/{id}
@@ -19,7 +40,8 @@ export function mount({ root, url, signal, player: music, onLangChange }) {
   const [, country = 'us', id] = postMatch || url.pathname.match(/^\/https:\/\/music\.apple\.com\/([a-z]{2})\/music-video\/[^/]+\/(\d+)\/?$/) || [];
   let master, selectedVideo, selectedAudio, playback, downloadController, result, resultUrl, resource;
   let statusKey = 'mv.loading', statusVars, title = `MV ${id || ''}`, artist = '', busy = false;
-  // 状态点颜色：进行中闪烁，完成为绿色，失败为红色
+
+  // 状态指示：载入 / 忙碌为蓝色旋转环，就绪为中性灰点，播放 / 完成为绿色，失败为红色
   const STATES = { 'mv.loading': 'loading', 'mv.license': 'busy', 'mv.buffering': 'busy', 'mv.downloading': 'busy', 'mv.defrag': 'busy',
     'mv.ready': 'idle', 'mv.playing': 'ok', 'mv.pressPlay': 'ok', 'mv.complete': 'ok', 'mv.failed': 'error' };
   function status(key, vars) {
@@ -31,14 +53,51 @@ export function mount({ root, url, signal, player: music, onLangChange }) {
     $('play').disabled = !master || busy;
     $('download').disabled = !master || busy;
     $('screen-play').disabled = !master || busy; $('screen-play').hidden = !!playback;
+    $('screen').classList.toggle('is-playing', !!playback);
     $('video-tracks').disabled = busy; $('audio-tracks').disabled = busy;
     if (busy) setOpen(null, false);
     $('cancel').hidden = !busy;
   }
-  function stopPlayback() { playback?.stop(); playback = null; $('screen-play').hidden = false; }
-  function badge(text, kind = '') {
-    const node = document.createElement('span'); node.className = `badge ${kind}`; node.textContent = text; return node;
+  function stopPlayback() {
+    playback?.stop(); playback = null;
+    $('screen-play').hidden = false;
+    $('screen').classList.remove('is-playing');
   }
+  function badge(text, kind = '') {
+    const node = document.createElement('span'); node.className = `badge ${kind}`.trim(); node.textContent = text; return node;
+  }
+
+  /* ---------- 头部操作：MV 支持喜爱、资料库与「更多」（歌单 / 复制链接），Post 支持「更多」 ---------- */
+  const actions = createActions({ signal, player: music, navigate, toast });
+  const appleHref = () => (resource?.attributes?.url) || (post ? `https://music.apple.com/${country}/post/${id}` : `https://music.apple.com/${country}/music-video/_/${id}`);
+  const mvTarget = () => {
+    if (post) return id ? { kind: 'post', href: location.pathname, apple: appleHref(), name: title, country } : null;
+    return resource ? targetOf(resource, country, { albumHref: albumPathOf(resource), noPlay: true }) : null;
+  };
+  let favoriteToggle = null;
+  let libraryToggle = null;
+  if (!post) {
+    favoriteToggle = actions.favoriteButton(mvTarget);
+    libraryToggle = actions.libraryButton(mvTarget);
+  }
+  const moreBtn = actions.headerMenu(() => {
+    const target = mvTarget();
+    if (!target && !id) return null;
+    return {
+      target: target || { kind: 'music-video', href: location.pathname, apple: appleHref(), name: title, country },
+      tail: [{ icon: ACTION_ICON.apple, label: t('song.openApple'), onSelect: () => window.open(appleHref(), '_blank', 'noopener') }],
+    };
+  });
+  const headerActions = $('header-actions');
+  if (favoriteToggle && libraryToggle) headerActions.prepend(favoriteToggle.button, libraryToggle.button);
+  headerActions.append(moreBtn);
+  const labelApple = () => {
+    const link = $('apple-link');
+    link.title = t('song.openApple');
+    link.setAttribute('aria-label', t('song.openApple'));
+  };
+  labelApple();
+
   function videoTag(track) {
     const height = Number(track.RESOLUTION.split('x')[1]) || 0;
     return height >= 2160 ? '4K' : height >= 1440 ? '2K' : height ? `${height}p` : '—';
@@ -171,6 +230,53 @@ export function mount({ root, url, signal, player: music, onLangChange }) {
     if (!linked && named.length === 1) return [artistLink(named[0], text)];
     return nodes;
   }
+
+  /** 渲染标题下方的简洁信息行、编辑说明与底部「信息」卡片 */
+  function renderInfo() {
+    const item = resource?.attributes;
+    if (!item) {
+      $('meta').replaceChildren();
+      $('notes').hidden = true;
+      if (id) {
+        $('facts').replaceChildren(el('div', { className: 'media-fact' },
+          el('dt', { textContent: 'Apple Music ID' }), el('dd', { className: 'mono', textContent: id })));
+        $('info').hidden = false;
+      }
+      return;
+    }
+    const album = resource.relationships?.albums?.data?.find(r => r.attributes?.name);
+    const albumHref = album ? pagePath(album, country) : '';
+    const seconds = Math.floor(Number(item.durationInMillis ?? item.durationInMilliseconds) / 1000);
+    const duration = seconds > 0 ? formatTime(seconds) : '';
+    const year = post ? (item.uploadDate || '').slice(0, 4) : (item.releaseDate || '').slice(0, 4);
+    const parts = [
+      album && (albumHref ? el('a', { href: albumHref, textContent: album.attributes.name }) : album.attributes.name),
+      year,
+      item.genreNames?.[0],
+      duration,
+    ].filter(Boolean);
+    $('meta').replaceChildren(...parts.flatMap((part, i) => (i ? [el('span', { className: 'mv-meta-sep', ariaHidden: 'true', textContent: '·' }), part] : [part])));
+
+    const notesObj = item.plainEditorialNotes || item.editorialNotes || {};
+    const notesText = plainText(notesObj.standard || notesObj.short || '');
+    $('notes').textContent = notesText;
+    $('notes').hidden = !notesText;
+
+    const facts = [];
+    if (post && item.uploadDate) facts.push([t('mv.uploaded'), formatDate(item.uploadDate)]);
+    else if (item.releaseDate) facts.push([t('song.released'), formatDate(item.releaseDate)]);
+    if (duration) facts.push([t('song.duration'), duration]);
+    if (item.genreNames?.[0]) facts.push([t('song.genre'), item.genreNames[0]]);
+    if (album) facts.push([t('song.album'), albumHref ? el('a', { href: albumHref, textContent: album.attributes.name }) : album.attributes.name]);
+    if (post && item.uploadingBrandName) facts.push([t('mv.uploader'), item.uploadingBrandName]);
+    if (item.isrc) facts.push(['ISRC', item.isrc, true]);
+    if (id) facts.push(['Apple Music ID', id, true]);
+    $('facts').replaceChildren(...facts.map(([label, value, mono]) => el('div', { className: 'media-fact' },
+      el('dt', { textContent: label }),
+      el('dd', { className: mono ? 'mono' : '' }, value))));
+    $('info').hidden = !facts.length;
+  }
+
   let metadataSeq = 0;
   /** 显示标题、艺人、封面等；post 页返回资源属性（其中 assetTokens 即可播放的 MP4），取不到时为 undefined */
   async function metadata() {
@@ -193,17 +299,19 @@ export function mount({ root, url, signal, player: music, onLangChange }) {
       // post 没有艺人，副标题为上传方（官网 subtitleLinks，如 Apple Music Presents）
       title = item.name || title; artist = (post ? item.uploadingBrandName : item.artistName) || '';
       if (signal.aborted) return;
-      $('title').textContent = title; document.title = `${title} · am-hook ${post ? 'Video' : 'MV'}`;
+      $('title').replaceChildren(title, item.contentRating === 'explicit' ? el('span', { className: 'explicit', textContent: 'E', title: t('search.explicit') }) : '');
+      document.title = `${title} · am-hook ${post ? 'Video' : 'MV'}`;
       if (post) $('artist').textContent = artist;
       else $('artist').replaceChildren(...artistNodes(artist, (resource.relationships?.artists?.data || []).filter(r => r.attributes?.name)));
-      const seconds = Math.floor(Number(item.durationInMillis ?? item.durationInMilliseconds) / 1000);
-      $('meta').replaceChildren(...[post ? item.uploadDate : item.releaseDate?.slice(0, 4), item.genreNames?.[0],
-        seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '', `ID ${id}`].filter(Boolean).map(value => badge(value)));
-      // artwork.url 是 {w}x{h}{c}.{f} 模板
-      const artUrl = size => item.artwork?.url?.replace('{w}', size).replace('{h}', size).replace('{c}', 'bb').replace('{f}', 'jpg') || '';
-      const art = artUrl(600);
+      $('apple-link').href = appleHref();
+      renderInfo();
+      favoriteToggle?.refresh();
+      libraryToggle?.refresh();
+      // 封面（16:9 高清图，支持右键 / 长按保存封面）与视频框后的柔光
+      const art = artUrl(item.artwork, 1280, 720, 'sr') || artUrl(item.artwork, 600);
       if (art) {
         $('artwork').src = art; $('artwork').hidden = false; $('video').poster = art;
+        $('poster-wrap').dataset.artworkName = title;
         $('artwork').onload = () => { $('ambient').style.setProperty('--art', `url("${art}")`); $('ambient').classList.add('on'); };
         $('artwork').onerror = () => { $('artwork').hidden = true; };
       }
@@ -270,17 +378,26 @@ export function mount({ root, url, signal, player: music, onLangChange }) {
   $('video').addEventListener('play', () => music.pause());
   music.onChange((current, playing) => { if (playing) $('video').pause(); });
   $('screen-play').onclick = () => $('play').click();
-  $('cancel').onclick =() => { downloadController?.abort(); stopPlayback(); status('mv.cancelled'); };
+  $('cancel').onclick = () => { downloadController?.abort(); stopPlayback(); status('mv.cancelled'); };
   // 离开页面或关闭标签页：停止播放、取消下载并清理临时文件
   function cleanup() { downloadController?.abort(); stopPlayback(); if (resultUrl) URL.revokeObjectURL(resultUrl); result?.dispose(); result = null; resultUrl = null; }
   signal.addEventListener('abort', cleanup, { once: true });
   addEventListener('pagehide', cleanup, { signal });
   // 切换语言：标题等由 amp-api 按语言返回，重新获取
-  onLangChange(() => { renderTracks(); status(statusKey, statusVars); if (id) void metadata(); });
+  onLangChange(() => {
+    renderTracks();
+    renderInfo();
+    labelApple();
+    favoriteToggle?.refresh();
+    libraryToggle?.refresh();
+    status(statusKey, statusVars);
+    if (id) void metadata();
+  });
   status(statusKey);
   if (post) {
     // post 页：只有一组带音频的 MP4，隐藏音频轨道与「自由组合」，文字换成 post 的说明
     title = `Video ${id || ''}`;
+    root.querySelector('.mv-page').classList.add('is-post');
     $('audio-tracks').hidden = true;
     root.querySelector('.mv-panel-head .badge').hidden = true;
     for (const [selector, key] of [['.mv-info .eyebrow', 'mv.postKind'], ['#quality-title', 'mv.postQuality'], ['.mv-dock .hint', 'mv.postHint']]) {
@@ -292,8 +409,8 @@ export function mount({ root, url, signal, player: music, onLangChange }) {
     void collectGarbage();
     if (!id) throw new Error(post ? 'Invalid post ID' : 'Invalid music video ID');
     $('title').textContent = title;
-    $('meta').replaceChildren(badge(`ID ${id}`));
-    $('apple-link').href = post ? `https://music.apple.com/${country}/post/${id}` : `https://music.apple.com/${country}/music-video/_/${id}`;
+    renderInfo();
+    $('apple-link').href = appleHref();
     $('apple-link').hidden = false;
     if (post) {
       const item = await metadata();
