@@ -170,6 +170,20 @@ export function fontSection({ section, toast, signal }) {
   /* ---------- 字体库 ---------- */
   const list = el('div', { className: 'set-font-list', role: 'radiogroup' });
   list.setAttribute('aria-label', t('set.font.library'));
+  list.addEventListener('keydown', (event) => {
+    const radios = [...list.querySelectorAll('.set-font-main[role="radio"]')];
+    const index = radios.indexOf(document.activeElement);
+    if (index === -1 || radios.length < 2) return;
+    const delta = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+    let next = -1;
+    if (delta !== undefined) next = (index + delta + radios.length) % radios.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = radios.length - 1;
+    else return;
+    event.preventDefault();
+    radios[next].focus();
+    radios[next].click();
+  });
   const usageUpdaters = new Map();
 
   function item(entry) {
@@ -177,6 +191,7 @@ export function fontSection({ section, toast, signal }) {
     const main = el('button', { type: 'button', className: 'set-font-main' });
     main.setAttribute('role', 'radio');
     main.setAttribute('aria-checked', String(selected));
+    main.tabIndex = selected ? 0 : -1;
     main.addEventListener('click', () => lyricFonts.select(entry?.id || ''));
     const node = el('div', { className: `set-font${selected ? ' is-selected' : ''}` }, main);
     if (!entry) {
@@ -554,8 +569,8 @@ export function fontSection({ section, toast, signal }) {
       list, empty),
     el('div', { className: 'set-row set-row-wide' },
       el('span', { className: 'set-label' }, el('span', { textContent: t('set.font.add') }), el('span', { className: 'set-desc', textContent: t('set.font.addDesc') })),
-      addButtons, panelHost),
-    el('div', { className: 'set-row set-row-note' }, storage));
+      addButtons, panelHost));
+  card.append(el('div', { className: 'set-group-footer' }, storage));
   panelHost.hidden = true;
   card.addEventListener('dragover', (event) => {
     if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
