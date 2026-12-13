@@ -1,0 +1,8 @@
+[package]
+name = "alac"
+version = "0.5.0"
+edition = "2015"
+authors = ["Edward Barnard <eabarnard@gmail.com>"]
+description = "An ALAC decoder in Rust (vendored with Apple reference Rice clamp fix)."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ebarnard/alac.rs"

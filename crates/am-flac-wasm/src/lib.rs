@@ -636,4 +636,42 @@ mod tests {
             u16::from_be_bytes(out[out.len() - 2..].try_into().unwrap())
         );
     }
+
+    #[test]
+    fn decodes_rice_0xffff_after_zero_run_like_apple_reference() {
+        // 16-bit / 44.1 kHz 立体声压缩包（16 采样，lpc_order=0，mix_bits=2，mix_res=4）：
+        // 经 Apple 参考解码器（macosforge/alac c38887c）核验通过；
+        // 右声道在第 3 号采样从零游程跳变到 -32768（侧声道残差 +32768，x=0x10000，coded=0xffff，zmode=1）。
+        // 未修 FFmpeg #25727 同源 Bug 的解码器会误截断 history，从第 4 号采样起失步。
+        let cookie = [
+            0, 0, 0x10, 0, 0, 16, 40, 10, 14, 2, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xac, 0x44,
+        ];
+        let packet = [
+            0x20, 0x00, 0x10, 0x00, 0x00, 0x00, 0x20, 0x04, 0x08, 0x13, 0x00, 0x13, 0x00, 0x80,
+            0x7f, 0xf7, 0xff, 0xf8, 0x3d, 0xc7, 0x20, 0x62, 0xb0, 0x0c, 0x15, 0x9a, 0xa6, 0x05,
+            0xa8, 0x0b, 0x01, 0x68, 0x21, 0x02, 0xc8, 0x37, 0x70,
+        ];
+        let expected_r: [i16; 16] = [
+            0, 0, 0, -32768, -123, 456, -789, 12, -345, 678, -90, 11, -22, 33, -44, 55,
+        ];
+
+        let mut decoder = Decoder::new(StreamInfo::from_cookie(&cookie).unwrap());
+        let mut pcm = vec![0i32; 4096 * 2];
+        let decoded = decoder.decode_packet(&packet, &mut pcm).unwrap();
+        assert_eq!(decoded.len(), 32);
+        for (i, &r) in expected_r.iter().enumerate() {
+            assert_eq!((decoded[i * 2] >> 16) as i16, 0, "L[{i}]");
+            assert_eq!((decoded[i * 2 + 1] >> 16) as i16, r, "R[{i}]");
+        }
+
+        assert_eq!(unsafe { flac_open(cookie.as_ptr(), cookie.len()) }, 1);
+        assert_eq!(
+            unsafe { flac_encode(packet.as_ptr(), packet.len(), 0, 0) },
+            1
+        );
+        assert_eq!(flac_samples(), 16);
+        let frame = unsafe { std::slice::from_raw_parts(flac_frame_ptr(), flac_frame_len()) };
+        assert_eq!(crc16(frame), 0);
+        flac_close();
+    }
 }
