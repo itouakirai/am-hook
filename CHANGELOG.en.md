@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v0.7.4 (2026-12-13)
+
+### New
+- ✨ Redesigned Settings Center (`/settings`): Apple grouped surfaces for light and dark mode with a sticky Liquid Glass tab switcher; unified General rows with monochrome icon badges, inset separators, chevrons and a token status indicator, with notes moved into group footers; sticky right-hand section index with scroll-spy on Playback and Downloads (scrollable pills on compact widths) and per-tab `document.title`. Refined controls and accessibility (system-green switches, 4-bar fidelity tier cards, selectable tag pills with a live counter, armed destructive resets with an explicit Cancel button, roving-tabindex radiogroups, and reduced-motion / reduced-transparency / high-contrast / forced-colors support, keeping the single-column 7:1 lyrics font catalog)
+- ✨ Redesigned MV, Post and Station views: MV and uploaded-video (Post) pages gain localized artwork radiosity, a Clear Liquid Glass play overlay on the idle poster, and an opaque Apple-grouped quality inspector; MV adds favorite, library and header overflow actions, an inline metadata line and a structured Information grid. Audio-only live radio and episodes get a dedicated broadcast deck (square artwork, radiosity, grouped schedule, now-playing strip) with a compact 54px audio bar instead of an empty 16:9 black video frame; track stations gain a boot skeleton, Up Next queue header and themed Load More pill, keeping playback controls ahead of secondary info on compact screens
+
+### Fixes
+- 🐛 Browser ALAC decoder (`flac.wasm`): fix Rice history clamping after a zero run when the coded residual is `0xffff` (vendored and patched in `vendor/alac`, matching Apple's reference codec `macosforge/alac` and FFmpeg [#25727](https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25727) / PR [#25791](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25791)), along with the max zero-run `sign_modifier` boundary and LPC order 0 / 31 handling. Fixes browser ALAC playback and PCM analysis failures on tracks with full-scale steps after silence
+
 ## v0.7.3 (2026-12-04)
 
 ### New
