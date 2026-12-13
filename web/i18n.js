@@ -2679,12 +2679,28 @@
     try { saved = localStorage.getItem(STOREFRONT_KEY); } catch {}
     return /^[a-z]{2}$/.test(saved || '') ? saved : null;
   }
+  /** 浏览器首选语言里的地区（如 en-US → us）；地区代码用于匹配 wrapper-lite 可用地区 */
+  function localeRegion() {
+    const locales = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
+    for (const locale of locales) {
+      try {
+        const region = new Intl.Locale(locale).region;
+        if (/^[a-z]{2}$/i.test(region || '')) return region.toLowerCase();
+      } catch {}
+    }
+    return null;
+  }
   /** 地区 → 选定的曲库语言（只记录与地区默认语言不同的选择） */
   function ampLangs() {
     const map = readJson(AMP_LANG_KEY);
     return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
   }
-  const currentStorefront = () => savedStorefront() || regions[0] || 'us';
+  const currentStorefront = () => {
+    const saved = savedStorefront();
+    if (saved) return saved;
+    const locale = localeRegion();
+    return locale && regions.includes(locale) ? locale : regions[0] || 'us';
+  };
   const emitSettings = (kind, cc) => settingsListeners.forEach((fn) => fn({ kind, cc }));
 
   /** wrapper-lite 账号所在地区；没有选择过主地区时主地区随之变化 */
