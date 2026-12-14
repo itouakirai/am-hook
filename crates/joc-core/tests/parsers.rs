@@ -119,9 +119,7 @@ fn id14_dense_object_dequantises_to_zero() {
     assert!(params.objects[0].active);
     assert!((decode_clip_gain(params.field8).unwrap() * 16.0 - 1.0).abs() < 1e-6);
     assert_eq!(params.objects[0].band_index, 0);
-    for ch in 0..5 {
-        assert_eq!(params.objects[0].matrix[0][ch], 0.0);
-    }
+    assert_eq!(&params.objects[0].matrix[0][..5], &[0.0; 5]);
 }
 
 #[test]
