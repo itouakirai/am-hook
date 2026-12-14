@@ -1,6 +1,6 @@
 /**
  * Galaxy Buds 头部跟踪：经 Web Serial 的蓝牙 RFCOMM 连接耳机，打开 360 音频传感器，把 GRV 四元数换成声场的
- * yaw / pitch / roll（与 crates/joc-core 的 head_rotation 相同：左转 yaw、抬头 pitch、右耳向下 roll）。
+ * yaw / pitch / roll（左转 yaw、抬头 pitch、右耳向下 roll）。
  * 协议移植自 GalaxyBudsClient（GPL-3.0，与本项目的 AGPL-3.0 兼容）的 SpatialSensorManager / SpatialAudioService：
  * 包 = 0xFD、2 字节长度（低 10 位）、消息 id、负载、CRC-16/XMODEM（覆盖 id 与负载）、0xDD。
  */

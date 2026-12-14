@@ -124,34 +124,13 @@ pub static ASSETS: &[Asset] = &[
     asset!("ec3/decode-worker.js"),
     asset!("ec3/runtime.mjs"),
     asset!("ec3/ec3.wasm"),
-    // JOC 对象渲染（E-AC-3 Dolby Atmos -> Speaker 2.0 / 双耳）：Worker、渲染器（crates/joc-wasm 编译产物）、
-    // 低延迟输出端（AudioWorklet）、双耳的声场界面（按需加载），以及双耳用的 HRTF 场
-    // （约克大学 SADIE II 数据库，Apache-2.0，见 joc/NOTICE.md）
+    // Apple 耳机 DSP 与原生 Atmos 解码器。
     asset!("joc/decode-worker.js"),
-    asset!("joc/joc.wasm"),
+    asset!("joc/spatial.wasm"),
+    asset!("joc/spatial.mjs"),
     asset!("joc/output-worklet.js"),
     asset!("joc/scene.mjs"),
     asset!("joc/galaxy-buds.mjs"),
-    asset!("joc/hrtf/D1.jochrtf"),
-    asset!("joc/hrtf/D2.jochrtf"),
-    asset!("joc/hrtf/H3.jochrtf"),
-    asset!("joc/hrtf/H4.jochrtf"),
-    asset!("joc/hrtf/H5.jochrtf"),
-    asset!("joc/hrtf/H6.jochrtf"),
-    asset!("joc/hrtf/H7.jochrtf"),
-    asset!("joc/hrtf/H8.jochrtf"),
-    asset!("joc/hrtf/H9.jochrtf"),
-    asset!("joc/hrtf/H10.jochrtf"),
-    asset!("joc/hrtf/H11.jochrtf"),
-    asset!("joc/hrtf/H12.jochrtf"),
-    asset!("joc/hrtf/H13.jochrtf"),
-    asset!("joc/hrtf/H14.jochrtf"),
-    asset!("joc/hrtf/H15.jochrtf"),
-    asset!("joc/hrtf/H16.jochrtf"),
-    asset!("joc/hrtf/H17.jochrtf"),
-    asset!("joc/hrtf/H18.jochrtf"),
-    asset!("joc/hrtf/H19.jochrtf"),
-    asset!("joc/hrtf/H20.jochrtf"),
     // MV 播放器（播放列表与选轨、播放与下载、CEA-608 字幕），以及电台：直播电台与广播单集的 HLS 播放与下载
     asset!("mv/hls.mjs"),
     asset!("mv/engine.mjs"),
@@ -597,7 +576,6 @@ mod tests {
         assert_eq!(mime_of("mv/engine.mjs"), JS);
         assert_eq!(mime_of("mv/style.css"), CSS);
         assert_eq!(mime_of("decrypt/hook.wasm"), WASM);
-        assert_eq!(mime_of("joc/hrtf/D1.jochrtf"), BIN);
         assert_eq!(mime_of("flac/init.bin"), BIN);
     }
 
@@ -632,7 +610,7 @@ mod tests {
     #[test]
     fn relative_references_resolve() {
         let urls: HashSet<&str> = ASSETS.iter().map(|a| a.url).collect();
-        let relative = Regex::new(r#"['"](\.\.?/[A-Za-z0-9_./-]+\.(?:mjs|js|css|html|wasm|bin|jochrtf))['"]"#).unwrap();
+        let relative = Regex::new(r#"['"](\.\.?/[A-Za-z0-9_./-]+\.(?:mjs|js|css|html|wasm|bin))['"]"#).unwrap();
         for asset in std::iter::once(&APP_HTML).chain(ASSETS) {
             if ![HTML, JS, CSS].contains(&asset.mime) {
                 continue;

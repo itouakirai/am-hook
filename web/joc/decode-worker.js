@@ -1,45 +1,8 @@
-/*
- * E-AC-3 JOC（Dolby Atmos）解码与渲染 Worker（module Worker，由 player.js 的 JocDecoder 使用）。
- * 同一个线程里完成全部计算：am-hook 的 EC-3 解码器（ec3.wasm）输出 5.1/7.1 核心 PCM，
- * JOC 渲染器（joc.wasm，crates/joc-wasm）从同一批 syncframe 的 EMDF 中解析 JOC / OAMD 元数据，
- * 重建 15 个对象与 LFE，再渲染为 Speaker 2.0 或双耳立体声。
- *
- * 主线程每次发一个已解密的 fMP4 分段，收到交错的立体声 Float32Array 与本段的峰值。
- * Seek 是 reset + 预滚（前 skipFrames 帧不输出），与参考实现的流式 API 相同。
- * Worker 在曲目之间复用：open 关闭旧的流并重启 EC-3 解码器，两个 wasm 与 HRTF 不必重新加载。
- *
- * 低延迟模式（open 带 port，AudioWorklet 可用时）：分段只拆出 syncframe 排队，按 joc/output-worklet.js 报回的播放进度
- * 逐帧渲染，只比播放位置提前约 0.1 秒，头部朝向、站位、独奏等交互控制（controls）立刻听得到。渲染好的立体声经 port
- * 直接交给 AudioWorklet（不经主线程），主线程只收 primed / scene / peak / error 事件。
- */
-import createEc3 from '/assets/ec3/runtime.mjs';
+/** 空间音频 Worker：立体声走 Scotty，Atmos 走原生 E-AC-3/JOC 与 7.1.4 渲染。 */
+import createSpatial from './spatial.mjs';
 
-/** 已编译的 HRTF 场（SADIE II，Apache-2.0）；地址写成字面量，服务端与 build-static.mjs 才会换成内容哈希地址 */
-const HRTF_URLS = {
-  D1: '/assets/joc/hrtf/D1.jochrtf',
-  D2: '/assets/joc/hrtf/D2.jochrtf',
-  H3: '/assets/joc/hrtf/H3.jochrtf',
-  H4: '/assets/joc/hrtf/H4.jochrtf',
-  H5: '/assets/joc/hrtf/H5.jochrtf',
-  H6: '/assets/joc/hrtf/H6.jochrtf',
-  H7: '/assets/joc/hrtf/H7.jochrtf',
-  H8: '/assets/joc/hrtf/H8.jochrtf',
-  H9: '/assets/joc/hrtf/H9.jochrtf',
-  H10: '/assets/joc/hrtf/H10.jochrtf',
-  H11: '/assets/joc/hrtf/H11.jochrtf',
-  H12: '/assets/joc/hrtf/H12.jochrtf',
-  H13: '/assets/joc/hrtf/H13.jochrtf',
-  H14: '/assets/joc/hrtf/H14.jochrtf',
-  H15: '/assets/joc/hrtf/H15.jochrtf',
-  H16: '/assets/joc/hrtf/H16.jochrtf',
-  H17: '/assets/joc/hrtf/H17.jochrtf',
-  H18: '/assets/joc/hrtf/H18.jochrtf',
-  H19: '/assets/joc/hrtf/H19.jochrtf',
-  H20: '/assets/joc/hrtf/H20.jochrtf',
-};
-/** JOC 的滤波器组、OAMD 时间轴与 HRTF 都按 48 kHz 设计（Apple Music 的 Atmos 均为 48 kHz） */
 const RATE = 48000;
-const PULL_FRAMES = 4096;
+
 /** Seek 的预滚：与参考实现相同，从目标前 64 个 syncframe 开始解码；更早的样本不解码直接丢掉 */
 const PREROLL_SAMPLES = 64 * 1536;
 /** 一个分段（Apple Music 约 15 秒）分批渲染，每批约 0.75 秒先发回主线程排进 Web Audio，开始播放与 Seek 不必等整段 */
@@ -47,25 +10,16 @@ const BATCH_PACKETS = 24;
 /** 低延迟模式比播放位置提前渲染的帧数：起始约 96 ms，播放端断粮时每次加一个 syncframe，最多约 0.4 秒 */
 const LIVE_TARGET = 3 * 1536;
 const LIVE_MAX_TARGET = 12 * 1536;
-/** joc_scene 写出的 float 数（crates/joc-wasm 的 SCENE_FLOATS）：15 个对象的位置、16 路电平与听者站位 */
+/** spatial_scene 的快照容量：15 组方向、16 路电平及保留位 */
 const SCENE_FLOATS = 64;
 
-let ec3Promise = null;
-let ec3 = null;
-let ctx = 0;
-let jocPromise = null;
-let joc = null;
-let handle = 0;
-/** 输出前要丢掉的帧数（Seek 的预滚） */
+let modulePromise, dsp;
+let handle = false;
+let stereo = false;
+let movie = false;
+let attenuation = 1;
 let pendingSkip = 0;
-/** 常驻缓冲：核心 PCM（交错）、渲染输出、送入的 syncframe */
-let pcmPtr = 0;
-let pcmCapacity = 0;
-let outPtr = 0;
-let scratchPtr = 0;
-let scratchCapacity = 0;
-/** 最近用过的一组 HRTF（换曲时同一组不重新下载） */
-let hrtfCache = null;
+let scratchPtr = 0, scratchCapacity = 0;
 /** reset / open / close / abort 时加一：进行中的分段在下一批之前发现已过时就停下，Seek 不必等它解完 */
 let epoch = 0;
 /**
@@ -74,8 +28,8 @@ let epoch = 0;
  */
 let live = null;
 /** 交互控制（双耳）：头部朝向（弧度）、站位（米）、聚焦、高度倍率与 16 路增益；新打开的流照此设置 */
-const controls = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0, focus: 0, height: 1, gains: new Float32Array(16).fill(1) };
-let gainsPtr = 0;
+const controls = { yaw: 0, pitch: 0, roll: 0, layers: 7, gains: new Float32Array(16).fill(1) };
+
 let scenePtr = 0;
 
 // 两批之间让出线程，排在后面的 abort / reset 消息才能先处理（MessageChannel 没有 setTimeout 的最小间隔）
@@ -155,156 +109,60 @@ function samplesFromFragment(bytes) {
   return out;
 }
 
-async function loadEc3() {
-  if (!ec3Promise) {
-    ec3Promise = fetch('/assets/ec3/ec3.wasm').then(async (response) => {
-      if (!response.ok) throw new Error(`EC-3 WASM HTTP ${response.status}`);
-      const module = await createEc3({ wasmBinary: new Uint8Array(await response.arrayBuffer()) });
-      const wrap = (name, args) => module.cwrap(name, 'number', args);
-      return {
-        module,
-        open: wrap('init_decoder', ['number']),
-        packet: wrap('configure_decode_packet', ['number', 'number']),
-        decode: wrap('decode_packet', ['number', 'bigint']),
-        format: wrap('get_decoded_format', ['number']),
-        plane: wrap('get_decoded_plane_ptr', ['number', 'number']),
-        channels: wrap('get_decoded_channels', ['number']),
-        rate: wrap('get_decoded_sample_rate', ['number']),
-        count: wrap('get_decoded_sample_count', ['number']),
-        close: wrap('close_decoder', ['number']),
-      };
-    });
-    ec3Promise.catch(() => { ec3Promise = null; });
-  }
-  ec3 = await ec3Promise;
-}
-
-/**
- * 边下载边编译（instantiateStreaming），Chrome 还会缓存编译结果，下次不必重新编译；
- * 响应不是 application/wasm 或不支持时退回整体读取后编译
- */
-function streamable(res) {
-  const type = res.headers && res.headers.get && res.headers.get('content-type');
-  return typeof WebAssembly.instantiateStreaming === 'function' && /^application\/wasm\b/.test(type || '');
-}
-async function instantiateWasm(res, imports) {
-  if (streamable(res)) return WebAssembly.instantiateStreaming(res, imports);
-  return WebAssembly.instantiate(await res.arrayBuffer(), imports);
-}
-
-async function loadJoc() {
-  if (!jocPromise) {
-    jocPromise = fetch('/assets/joc/joc.wasm').then(async (response) => {
-      if (!response.ok) throw new Error(`JOC WASM HTTP ${response.status}`);
-      const { instance } = await instantiateWasm(response, {});
-      return instance.exports;
-    });
-    jocPromise.catch(() => { jocPromise = null; });
-  }
-  joc = await jocPromise;
-  if (!outPtr) {
-    pcmCapacity = 8 * 1536;
-    pcmPtr = alloc(pcmCapacity * 4);
-    outPtr = alloc(PULL_FRAMES * 2 * 4);
-    gainsPtr = alloc(16 * 4);
-    scenePtr = alloc(SCENE_FLOATS * 4);
-  }
-}
-
-function alloc(length) {
-  const ptr = joc.joc_alloc(length);
-  if (!ptr) throw new Error('JOC WASM allocation failed');
-  return ptr;
-}
-
-/** 送入 syncframe 用的常驻缓冲，不够时换一块更大的 */
-function scratch(length) {
-  if (length > scratchCapacity) {
-    if (scratchPtr) joc.joc_free(scratchPtr, scratchCapacity);
-    scratchPtr = 0;
-    scratchCapacity = Math.max(length, 8192);
-    scratchPtr = alloc(scratchCapacity);
-  }
-  return scratchPtr;
-}
-
-function jocError() {
-  const text = new TextDecoder().decode(new Uint8Array(joc.memory.buffer, joc.joc_error_ptr(), joc.joc_error_len()));
-  return text || 'JOC renderer error';
-}
-
 function check(status) {
-  if (status < 0) throw new Error(jocError());
+  if (status < 0) throw new Error(dsp.UTF8ToString(dsp._spatial_error()));
   return status;
 }
 
-/** 新的位置（换曲或 Seek）：EC-3 解码器的重叠状态属于旧位置，重新打开，预滚帧重建它 */
-function restartEc3() {
-  if (ctx) ec3.close(ctx);
-  ctx = ec3.open(1); // 1 = E-AC-3
-  if (!ctx) throw new Error('Cannot open the EC-3 decoder');
+function resetRenderer() {
+  check(dsp._spatial_open(stereo ? 0 : 1, Number(movie)));
+  handle = true;
+  pendingSkip = dsp._spatial_latency();
+  applyControls();
 }
 
-async function hrtfBytes(dataset) {
-  if (hrtfCache && hrtfCache.dataset === dataset) return hrtfCache.bytes;
-  const response = await fetch(HRTF_URLS[dataset]);
-  if (!response.ok) throw new Error(`HRTF ${dataset} HTTP ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  hrtfCache = { dataset, bytes };
-  return bytes;
-}
-
-/**
- * options: { mode: 'speaker' | 'binaural', gainDb, dataset, controls, port, live }。
- * port（MessagePort，接 joc/output-worklet.js）进入低延迟模式；之后重新打开（换模式或 HRTF）带 live: true 沿用它
- */
 async function open(options) {
   close();
   if (options.port) attachLive(options.port);
   else if (!options.live) detachLive();
-  if (options.controls) setControls(options.controls);
   const mine = epoch;
-  await Promise.all([loadEc3(), loadJoc()]);
-  const binaural = options.mode === 'binaural';
-  const dataset = Object.hasOwn(HRTF_URLS, options.dataset) ? options.dataset : 'D2';
-  let field = null;
-  if (binaural) field = await hrtfBytes(dataset);
-  // 加载期间又来了 open / close / abort（换曲或连续切换模式）：这次打开已经没用了。之后到返回都是同步的，不会再交错
-  if (mine !== epoch) throw new DOMException('JOC stream was replaced while opening', 'AbortError');
-  let fieldPtr = 0;
-  if (field) {
-    fieldPtr = alloc(field.length);
-    new Uint8Array(joc.memory.buffer, fieldPtr, field.length).set(field);
-  }
-  // profile 1 = mid（参考实现的默认），对象延迟 1473 样本，结束时最多保留 5 秒房间尾音
-  handle = joc.joc_open(binaural ? 1 : 0, Number(options.gainDb) || 0, 1, 1473, 5.0, fieldPtr, field ? field.length : 0);
-  if (fieldPtr) joc.joc_free(fieldPtr, field.length);
-  if (!handle) {
-    const message = jocError();
-    if (binaural) hrtfCache = null; // 不缓存无效的 HRTF
-    throw new Error(binaural ? `Binaural HRTF ${dataset} unavailable: ${message}` : message);
-  }
-  restartEc3();
-  pendingSkip = 0;
-  applyControls();
+  modulePromise ??= createSpatial({ locateFile: () => '/assets/joc/spatial.wasm' })
+    .catch(error => { modulePromise = null; throw error; });
+  dsp = await modulePromise;
+  if (mine !== epoch) throw new DOMException('Spatial stream replaced', 'AbortError');
+  if (!scenePtr) scenePtr = dsp._malloc(SCENE_FLOATS * 4);
+  stereo = Boolean(options.stereo);
+  movie = options.dataset === 'Movie';
+  attenuation = 10 ** ((Number(options.gainDb) || 0) / 20);
+  if (options.controls) setControls(options.controls);
+  resetRenderer();
   if (live) restartLive();
-  return { mode: binaural ? 'binaural' : 'speaker', dataset, live: Boolean(live) };
+  return { live: Boolean(live) };
 }
 
-/** 合并主线程发来的控制项（只带变了的字段也可以）并交给渲染器 */
 function setControls(patch) {
-  for (const key of ['yaw', 'pitch', 'roll', 'x', 'y', 'z', 'focus', 'height']) {
+  for (const key of ['yaw', 'pitch', 'roll']) {
     if (Number.isFinite(patch[key])) controls[key] = patch[key];
   }
-  if (patch.gains && patch.gains.length === 16) controls.gains.set(patch.gains);
-  applyControls();
+  if (Number.isInteger(patch.layers)) controls.layers = patch.layers & 7;
+  if (patch.gains?.length === 16) controls.gains.set(patch.gains);
+  if (handle) applyControls();
 }
 
 function applyControls() {
-  if (!handle) return;
-  new Float32Array(joc.memory.buffer, gainsPtr, 16).set(controls.gains);
-  const c = controls;
-  check(joc.joc_set_controls(handle, c.yaw, c.pitch, c.roll, c.x, c.y, c.z, c.focus, c.height, gainsPtr));
+  check(dsp._spatial_pose(controls.yaw, controls.pitch, controls.roll));
+  dsp._spatial_layers(controls.layers);
+  let muted = 0;
+  controls.gains.forEach((gain, i) => { if (!gain) muted |= 1 << i; });
+  dsp._spatial_inspect(Number(Boolean(live?.scene)), muted);
+}
+
+function packetsFrom(buffer) {
+  if (!stereo) return samplesFromFragment(new Uint8Array(buffer));
+  const pcm = new Float32Array(buffer);
+  const packets = [];
+  for (let i = 0; i < pcm.length; i += 3072) packets.push(pcm.subarray(i, i + 3072));
+  return packets;
 }
 
 function attachLive(port) {
@@ -339,7 +197,7 @@ function restartLive() {
 /** 低延迟模式的 decode：只拆出 syncframe 排队 */
 function queueFragment(buffer) {
   if (!handle) throw new Error('JOC stream is not open');
-  const packets = samplesFromFragment(new Uint8Array(buffer));
+  const packets = packetsFrom(buffer);
   for (const packet of packets) live.queue.push(packet);
   pumpLive();
   return { queued: packets.length };
@@ -360,7 +218,7 @@ async function pumpLive() {
         const prerolling = pendingSkip > 0;
         if (!prerolling && state.sent - state.played >= state.target) break;
         const packet = state.queue.shift();
-        const length = frameSamples(packet);
+        const length = stereo ? packet.length / 2 : frameSamples(packet);
         if (pendingSkip - length >= PREROLL_SAMPLES) {
           pendingSkip -= length;
           continue;
@@ -374,10 +232,9 @@ async function pumpLive() {
           await yieldToMessages();
         }
       } else if (state.inputEnded && !state.ended) {
-        // 输入结束：取出渲染器留着的帧（双耳内核的 961 个样本与房间尾音），播放端放完就停，不算断粮
+        // 输入结束：取出渲染器留着的帧（DSP 延迟与房间尾音），播放端放完就停，不算断粮
         state.ended = true;
-        check(joc.joc_flush(handle));
-        pendingSkip = 0;
+        check(dsp._spatial_finish());
         const chunks = [];
         const stats = { peak: 0, over: 0 };
         drain(chunks, stats);
@@ -414,35 +271,34 @@ function sendLive(state, chunks, stats) {
     state.peakAt = state.out;
     self.postMessage({ event: 'peak', peak: stats.peak });
   }
-  if (state.scene && check(joc.joc_scene(handle, scenePtr))) {
-    const data = new Float32Array(joc.memory.buffer, scenePtr, SCENE_FLOATS).slice();
+  if (state.scene && dsp._spatial_scene(scenePtr)) {
+    const data = new Float32Array(dsp.HEAPU8.buffer, scenePtr, SCENE_FLOATS).slice();
     self.postMessage({ event: 'scene', epoch, at: state.out, lead: state.sent - state.played, data }, [data.buffer]);
   }
 }
 
 function close() {
   epoch++;
-  if (handle) joc.joc_close(handle);
+  if (handle) dsp._spatial_close();
   handle = 0;
   pendingSkip = 0;
 }
 
 /** 取出渲染器里已经算好的立体声，按 pendingSkip 丢掉预滚部分，并统计峰值与超过满刻度的样本数 */
 function drain(chunks, stats) {
-  for (;;) {
-    const produced = check(joc.joc_pull(handle, outPtr, PULL_FRAMES));
-    if (!produced) return;
-    const skip = Math.min(pendingSkip, produced);
-    pendingSkip -= skip;
-    if (skip === produced) continue;
-    const frames = new Float32Array(joc.memory.buffer, outPtr + skip * 8, (produced - skip) * 2).slice();
-    for (let i = 0; i < frames.length; i++) {
-      const value = Math.abs(frames[i]);
-      if (value > stats.peak) stats.peak = value;
-      if (value > 1) stats.over++;
-    }
-    chunks.push(frames);
+  const count = dsp._spatial_count();
+  const skip = Math.min(pendingSkip, count / 2);
+  pendingSkip -= skip;
+  if (2 * skip === count) return;
+  const ptr = dsp._spatial_output() / 4;
+  const frames = dsp.HEAPF32.slice(ptr + 2 * skip, ptr + count);
+  for (let i = 0; i < frames.length; i++) {
+    frames[i] *= attenuation;
+    const value = Math.abs(frames[i]);
+    stats.peak = Math.max(stats.peak, value);
+    if (value > 1) stats.over++;
   }
+  chunks.push(frames);
 }
 
 function joinChunks(chunks) {
@@ -459,7 +315,7 @@ function joinChunks(chunks) {
 async function decodeFragment(buffer, onPart) {
   if (!handle) throw new Error('JOC stream is not open');
   const mine = epoch;
-  const packets = samplesFromFragment(new Uint8Array(buffer));
+  const packets = packetsFrom(buffer);
   let chunks = [];
   let stats = { peak: 0, over: 0 };
   let samples = 0;
@@ -474,7 +330,7 @@ async function decodeFragment(buffer, onPart) {
   for (let index = 0; index < packets.length; index++) {
     const packet = packets[index];
     // Seek 的目标还远：只有最后 64 个 syncframe 用来重建状态，更早的不必解码
-    const length = frameSamples(packet);
+    const length = stereo ? packet.length / 2 : frameSamples(packet);
     if (pendingSkip - length >= PREROLL_SAMPLES) {
       pendingSkip -= length;
       continue;
@@ -491,42 +347,28 @@ async function decodeFragment(buffer, onPart) {
 }
 
 function decodePacket(packet, chunks, stats) {
-  const ptr = ec3.packet(ctx, packet.length);
-  if (!ptr) throw new Error('EC-3 packet allocation failed');
-  ec3.module.HEAPU8.set(packet, ptr);
-  const result = ec3.decode(ctx, 0n);
-  if (result < 0) throw new Error(`EC-3 decode failed (${result})`);
-  if (ec3.format(ctx) !== 8) throw new Error('EC-3 decoder returned non-planar float PCM');
-  const n = ec3.count(ctx);
-  const ch = ec3.channels(ctx);
-  if (ch !== 6 && ch !== 8) throw new Error(`Unsupported EC-3 channel count ${ch}`);
-  if (ec3.rate(ctx) !== RATE) throw new Error(`JOC rendering needs 48 kHz E-AC-3, got ${ec3.rate(ctx)} Hz`);
-  if (n < 1 || n * ch > pcmCapacity) throw new Error(`Unexpected EC-3 frame size ${n}`);
-
-  // 平面 PCM -> 交错（JOC 的核心 PCM 接口），声道顺序与解码器相同，由比特流的声道映射决定各声道的用途
-  const pcm = new Float32Array(joc.memory.buffer, pcmPtr, n * ch);
-  for (let c = 0; c < ch; c++) {
-    const plane = ec3.plane(ctx, c);
-    if (!plane) throw new Error('Missing EC-3 PCM plane');
-    const source = new Float32Array(ec3.module.HEAPU8.buffer, plane, n);
-    for (let s = 0; s < n; s++) pcm[s * ch + c] = source[s];
+  if (packet.byteLength > scratchCapacity) {
+    dsp._free(scratchPtr);
+    scratchCapacity = Math.max(16384, packet.byteLength);
+    scratchPtr = dsp._malloc(scratchCapacity);
+    if (!scratchPtr) throw new Error('Spatial input allocation failed');
   }
-  const at = scratch(packet.length);
-  new Uint8Array(joc.memory.buffer, at, packet.length).set(packet);
-  check(joc.joc_push_eac3(handle, at, packet.length));
-  check(joc.joc_push_pcm(handle, pcmPtr, n, ch));
-  // 一个 MP4 样本包含该时刻全部子流的 syncframe：样本边界就是帧边界，可以直接渲染这一帧
-  check(joc.joc_flush_pending(handle));
+  if (stereo) {
+    dsp.HEAPF32.set(packet, scratchPtr / 4);
+    check(dsp._spatial_stereo(scratchPtr, packet.length / 2));
+  } else {
+    dsp.HEAPU8.set(packet, scratchPtr);
+    check(dsp._spatial_packet(scratchPtr, packet.length));
+  }
   drain(chunks, stats);
 }
 
-/** 输入结束：取出渲染器还留着的帧（双耳内核延迟的 961 个样本，以及房间尾音） */
+/** 输入结束：取出渲染器还留着的帧（含 DSP 延迟与房间尾音） */
 function finish() {
   if (!handle) return { rate: RATE, samples: 0, frames: new Float32Array(0), peak: 0, over: 0 };
-  check(joc.joc_flush(handle));
+  check(dsp._spatial_finish());
   const chunks = [];
   const stats = { peak: 0, over: 0 };
-  pendingSkip = 0;
   drain(chunks, stats);
   const frames = joinChunks(chunks);
   return { rate: RATE, samples: frames.length / 2, frames, peak: stats.peak, over: stats.over };
@@ -557,13 +399,12 @@ self.onmessage = async ({ data }) => {
       case 'reset':
         if (!handle) throw new Error('JOC stream is not open');
         epoch++;
-        check(joc.joc_reset(handle));
-        restartEc3();
-        pendingSkip = Math.max(0, Math.round(Number(data.skipFrames)) || 0);
+        resetRenderer();
+        pendingSkip += Math.max(0, Math.round(Number(data.skipFrames)) || 0);
         if (live) restartLive();
         break;
       case 'gain':
-        if (handle) check(joc.joc_set_gain(handle, Number(data.gainDb) || 0));
+        attenuation = 10 ** ((Number(data.gainDb) || 0) / 20);
         break;
       case 'controls':
         setControls(data.controls || {});
@@ -571,6 +412,7 @@ self.onmessage = async ({ data }) => {
       case 'scene':
         // 声场界面打开时才每帧发场景
         if (live) live.scene = Boolean(data.on);
+        if (handle) applyControls();
         break;
       case 'finish':
         if (live) {

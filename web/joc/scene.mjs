@@ -1,24 +1,16 @@
 /*
- * 空间声场（双耳 JOC 渲染的交互界面，播放器的 openSpatial 按需加载）。
- *
- * 画布上是一个虚拟头部与 Dolby Atmos 码流里的 15 个对象（OAMD 位置，光球大小随电平），听到的方向就是看到的方向：
- *   - 拖动转头（左右 / 俯仰），渲染器按新的朝向重算每个对象的 HRTF 与房间反射，约 0.1 秒后听到；
- *   - 漫步：在房间里走动（拖动或 W A S D），对象留在原处，走近变响，反射随站位变化；
- *   - 点光球（或下方的对象条）独奏 / 静音；聚焦让面朝的对象更响；高度放大仰角；巡游让头部缓缓转一圈；
- *   - 第一人称视角从头部看出去；手机上可以用陀螺仪转头；
- *   - 头部跟踪（有 Web Serial 时）：Galaxy Buds 的传感器带动转头、点头与侧倾，关掉声场也继续（galaxy-buds.mjs）；
- *   - 鼠标视角（桌面）：像 FPS 一样锁定鼠标，移动就转头；应援棒：第一人称里双手举着随电平发光的应援棒，点击往前挥。
- * 控制项存在播放器（player.spatial）里，由 JocLiveEngine 交给 Worker；场景数据（位置与电平）按播放时间从引擎取（sceneAt）。
- *
- * 坐标：ADM 方向（+X 右、+Y 前、+Z 上），单位米；对象位于 ADM 位置 × 2.19 m（渲染器 mid 档的距离），听者站在原点 + 站位。
+ * 空间声场：立体声显示 Scotty 声道，Atmos 显示原生解码器的对象位置与电平。
+ * 手动转头、手机陀螺仪与 Galaxy Buds 驱动同一听者朝向，漫步只移动视角。
+ * 场景坐标为右、前、上；音频经 Worker 渲染后由 AudioWorklet 输出。
  */
 import { BUDS_SERVICES, GalaxyBudsTracker } from './galaxy-buds.mjs';
 
 const { AmI18n } = window;
 const { t } = AmI18n;
 
-/** 渲染器 mid 档：ADM 半径 1 对应的距离（crates/joc-core 的 DISTANCE_M[1]） */
-const MIX_RADIUS = 2.19327927;
+/** 归一化声源坐标在场景中的显示半径（米） */
+const MIX_RADIUS = 2.15;
+const SCOTTY_CHANNELS = ['L', 'R', 'C', 'Ls', 'Rs'];
 const OBJECTS = 15;
 const TRAIL = 40;
 /** 轨迹按透明度分成几段，每段描一次边（逐段描边在每帧 15 条轨迹时很费） */
@@ -306,18 +298,20 @@ class SpatialScene {
       toggles.push(this.budsButton, this.budsStatus);
     }
 
-    this.focusSlider = this.slider(t('scene.focus'), t('scene.focusTip'), 0, 1, 0.05, (value) => this.update({ focus: value }));
-    this.heightSlider = this.slider(t('scene.height'), t('scene.heightTip'), 1, 3, 0.1, (value) => this.update({ height: value }));
 
     const reset = button('joc-scene-action', t('scene.reset'));
     this.resetButton = reset;
     reset.addEventListener('click', () => this.resetPose());
+    this.layers = [1, 2, 4].map((bit) => {
+      const label = t(`scene.layer${bit}`);
+      return this.toggleButton(label, label, () => this.update({ layers: (this.state.layers ?? 7) ^ bit }));
+    });
     const restore = button('joc-scene-action', t('scene.restore'));
     restore.addEventListener('click', () => this.update({ solo: [], mute: [] }));
     this.readout = el('span', 'joc-scene-readout');
 
     const controls = el('div', 'joc-scene-controls',
-      views, ...toggles, this.focusSlider.root, this.heightSlider.root, reset, restore, this.readout);
+      views, ...toggles, ...this.layers, reset, restore, this.readout);
     const touch = window.matchMedia('(pointer: coarse)').matches;
     const hint = el('p', 'joc-scene-hint', t(touch ? 'scene.hintTouch' : 'scene.hint'), ' ', el('span', 'joc-scene-notice', t('scene.notice')));
     this.bottom = el('footer', 'joc-scene-bottom', this.mixer, controls, hint);
@@ -336,15 +330,6 @@ class SpatialScene {
 
   get trackerConnected() { return this.tracking.connected; }
   get trackerBusy() { return this.tracking.busy; }
-
-  slider(label, title, min, max, step, onInput) {
-    const input = Object.assign(document.createElement('input'), { type: 'range', min, max, step });
-    const value = el('span', 'joc-scene-slider-value');
-    const root = el('label', 'joc-scene-slider', el('span', 'joc-scene-slider-name', label), input, value);
-    root.title = title;
-    input.addEventListener('input', () => onInput(Number(input.value)));
-    return { root, input, value };
-  }
 
   setView(view) {
     this.view = view;
@@ -414,6 +399,7 @@ class SpatialScene {
   }
 
   toggle(kind, index) {
+    if (this.engine?.stereo) return;
     const list = (this.state[kind] || []).slice();
     const at = list.indexOf(index);
     if (at >= 0) list.splice(at, 1); else list.push(index);
@@ -462,6 +448,7 @@ class SpatialScene {
   }
 
   renderMixer() {
+    this.layers.forEach((node, i) => node.setAttribute('aria-pressed', String(Boolean((this.state.layers ?? 7) & (1 << i)))));
     const solo = this.state.solo || [];
     const mute = this.state.mute || [];
     for (let index = 0; index <= OBJECTS; index++) {
@@ -470,10 +457,6 @@ class SpatialScene {
       item.mute.setAttribute('aria-pressed', String(mute.includes(index)));
       item.chip.classList.toggle('is-silent', this.gainOf(index) === 0);
     }
-    this.focusSlider.input.value = String(this.state.focus || 0);
-    this.focusSlider.value.textContent = `${Math.round((this.state.focus || 0) * 100)}%`;
-    this.heightSlider.input.value = String(this.state.height || 1);
-    this.heightSlider.value.textContent = `×${(this.state.height || 1).toFixed(1)}`;
   }
 
   gainOf(index) {
@@ -807,17 +790,17 @@ class SpatialScene {
       if (engine) engine.watchScene(true);
       for (const object of this.objects) { object.pos = null; object.target = null; object.trail = []; object.level = 0; }
     }
+    this.mixer.hidden = !engine || engine.stereo;
     let message = '';
     if (!engine) message = t('scene.waiting');
-    else if (engine.mode !== 'binaural') message = t('scene.speaker');
     else if (!engine.live) message = t('scene.noLive');
     if (this.message.textContent !== message) {
       this.message.textContent = message;
       this.message.hidden = !message;
     }
     const parts = [];
-    if (engine && engine.mode === 'binaural') {
-      parts.push(`HRTF ${engine.dataset}`);
+    if (engine) {
+      parts.push(`Apple · ${engine.dataset}`);
       if (engine.live && engine.lead != null) {
         const context = engine.context;
         const output = (context.outputLatency || context.baseLatency || 0) * 1000;
@@ -896,6 +879,12 @@ class SpatialScene {
       this.lastScene = scene;
       for (let i = 0; i < OBJECTS; i++) {
         const object = this.objects[i];
+        if (!Number.isFinite(scene[i * 3])) {
+          object.target = object.pos = null;
+          object.trail = [];
+          object.rms = object.level = 0;
+          continue;
+        }
         object.target = [scene[i * 3], scene[i * 3 + 1], scene[i * 3 + 2]];
         if (!object.pos) object.pos = object.target.slice();
         object.rms = scene[45 + i + 1];
@@ -923,8 +912,7 @@ class SpatialScene {
 
   /** 世界坐标里的对象位置（高度倍率与渲染器一致） */
   objectWorld(adm) {
-    const height = this.state.height || 1;
-    return [adm[0] * MIX_RADIUS, adm[1] * MIX_RADIUS, clamp(adm[2] * height, -1, 1) * MIX_RADIUS];
+    return [adm[0] * MIX_RADIUS, adm[1] * MIX_RADIUS, clamp(adm[2], -1, 1) * MIX_RADIUS];
   }
 
   listener() { return [this.state.x || 0, this.state.y || 0, this.state.z || 0]; }
@@ -1200,13 +1188,14 @@ class SpatialScene {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
       ctx.fillStyle = 'rgba(255,255,255,.92)';
-      ctx.fillText(`${t('scene.object', { n: index + 1 })} · ${db}`, p.x, p.y - radius - 8);
+      const name = this.engine?.stereo ? SCOTTY_CHANNELS[index] : t('scene.object', { n: index + 1 });
+      ctx.fillText(`${name} · ${db}`, p.x, p.y - radius - 8);
     } else if (radius > 9) {
       ctx.font = `600 ${Math.min(13, radius * 0.8)}px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(0,0,0,.55)';
-      ctx.fillText(String(index + 1), p.x, p.y + 0.5);
+      ctx.fillText(this.engine?.stereo ? SCOTTY_CHANNELS[index] : String(index + 1), p.x, p.y + 0.5);
     }
   }
 
@@ -1222,9 +1211,8 @@ class SpatialScene {
     // 用局部 up 轴旋转耳朵与发旋来表现 roll，头部轮廓保持圆形。
     const headAngle = upTip ? Math.atan2(upTip.y - center.y, upTip.x - center.x) - Math.PI / 2 : 0;
     // 面朝方向的光束（聚焦越强越亮）与视线
-    const focus = this.state.focus || 0;
-    const reach = 1.8 + focus * 1.5;
-    const spread = 0.55 - focus * 0.25;
+    const reach = 1.8;
+    const spread = 0.55;
     const beam = [0, 1, 2].map((k) => {
       const angle = (k - 1) * spread;
       return headPoint(axes, origin, [Math.sin(angle) * reach, Math.cos(angle) * reach, 0]);
@@ -1232,7 +1220,7 @@ class SpatialScene {
     const tip = beam.map((point) => this.project(point));
     if (tip.every(Boolean)) {
       const gradient = ctx.createLinearGradient(center.x, center.y, tip[1].x, tip[1].y);
-      gradient.addColorStop(0, `rgba(250,45,72,${0.18 + focus * 0.35})`);
+      gradient.addColorStop(0, 'rgba(250,45,72,0.18)');
       gradient.addColorStop(1, 'rgba(250,45,72,0)');
       ctx.beginPath();
       ctx.moveTo(center.x, center.y);

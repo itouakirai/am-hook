@@ -82,10 +82,10 @@
   const failedCodecs = new Set();
 
   /**
-   * JOC 对象渲染（E-AC-3 Dolby Atmos，见 joc/decode-worker.js）的设置：{ mode: off / speaker / binaural, gain（dB）, dataset }。
+   * JOC 对象渲染（E-AC-3 Dolby Atmos，见 joc/decode-worker.js）的设置：{ mode: off / apple, gain（dB）, dataset }。
    * app.mjs 用 useJocSettings 接上 prefs.mjs 的 'joc' 分组（{ get, set }）；没有接上时（如 Node 测试）按关闭处理
    */
-  const JOC_OFF = { mode: 'off', gain: 0, dataset: 'D2' };
+  const JOC_OFF = { mode: 'off', gain: 0, dataset: 'General' };
   let jocStore = null;
   function useJocSettings(store) { jocStore = store; }
   function jocSettings() { return jocStore ? jocStore.get() : JOC_OFF; }
@@ -100,14 +100,14 @@
     const group = (item.variant && item.variant.group_id) || item.id || '';
     return /binaural|downmix/i.test(group);
   }
-  /** JOC 的两种输出：joc2 = Speaker 2.0，jocbin = 双耳 */
-  function isJocMode(mode) { return mode === 'joc2' || mode === 'jocbin'; }
+  /** 立体声与 Atmos 共用耳机渲染输出 */
+  function isJocMode(mode) { return mode === 'apple'; }
   /** 自己调度 PCM（Web Audio）的播放方式：内置 EC-3 解码与 JOC 渲染 */
   function isPcmMode(mode) { return mode === 'ec3' || isJocMode(mode); }
 
   /**
    * 该编码在当前浏览器中可尝试的播放方式（按优先级），空数组表示不支持。
-   * 全部由浏览器端解密；EC-3 按 JOC（设置中心开启时：双耳 -> Speaker 2.0）-> MSE -> PCM 检测，ALAC 可回退为 FLAC。
+   * 全部由浏览器端解密；EC-3 按 JOC（设置中心开启时：Apple 空间音频）-> MSE -> PCM 检测，ALAC 可回退为 FLAC。
    */
   function detectModes(codecs) {
     if (failedCodecs.has(codecs)) return [];
@@ -116,10 +116,7 @@
     const decrypt = global.AmDecrypt && global.AmDecrypt.supported();
     const MS = global.ManagedMediaSource || global.MediaSource;
     const pcm = decrypt && global.Worker && global.WebAssembly && (global.AudioContext || global.webkitAudioContext);
-    const joc = isEc3(codecs) && pcm ? jocSettings().mode : 'off';
-    // 双耳失败（如 HRTF 无效）时退回 Speaker 2.0，再失败才用浏览器自己的解码
-    if (joc === 'binaural') modes.push('jocbin');
-    if (joc !== 'off') modes.push('joc2');
+    if (pcm && jocSettings().mode === 'apple' && (isEc3(codecs) || /^(alac|mp4a\.)/i.test(codecs))) return ['apple'];
     if (MS && MS.isTypeSupported && MS.isTypeSupported(mime) && decrypt) modes.push('mse');
     if (isEc3(codecs)) {
       if (pcm) modes.push('ec3');
@@ -550,7 +547,7 @@
     }
   }
 
-  /** 空闲的 JOC Worker：换曲时复用，ec3.wasm、joc.wasm 与 HRTF 不必重新加载；空闲 30 秒后终止 */
+  /** 空闲的 JOC Worker：换曲时复用，空间音频模块与预设 不必重新加载；空闲 30 秒后终止 */
   const idleJocWorkers = [];
 
   /** joc/decode-worker.js 的主线程一侧：每个请求一个 id，按 id 回复 */
@@ -588,7 +585,7 @@
       });
     }
 
-    /** options: { mode: 'speaker' | 'binaural', gainDb, dataset, controls, port（低延迟模式，放进 transfer）, live } */
+    /** options: { stereo: boolean, gainDb, dataset, controls, port（低延迟模式，放进 transfer）, live } */
     open(options, transfer = []) { return this.request('open', options, transfer); }
     /** 不等回复的消息（交互控制每帧都可能发） */
     post(op, payload = {}) { if (this.worker) this.worker.postMessage({ op, ...payload }); }
@@ -599,7 +596,7 @@
     /** Seek：清空渲染器与 EC-3 解码器，之后输出的前 skipFrames 帧丢掉（预滚） */
     reset(skipFrames) { return this.request('reset', { skipFrames }); }
     setGain(gainDb) { return this.request('gain', { gainDb }); }
-    /** 输入结束：取回渲染器还留着的帧（双耳的 961 样本延迟与房间尾音） */
+    /** 输入结束：取回渲染器还留着的帧（含房间尾音） */
     finish() { return this.request('finish'); }
 
     destroy() {
@@ -922,19 +919,21 @@
   /**
    * JOC 对象渲染播放（E-AC-3 Dolby Atmos）：EC-3 解码、对象重建与渲染都在 Worker（joc/decode-worker.js）里完成，
    * 主线程只把渲染好的立体声排进 Web Audio。时钟、暂停与 Seek 的流程沿用 PcmEngine，区别在于：
-   *   - 渲染器的输出是连续的（双耳内核在开头扣掉 961 个样本的延迟），缓冲按 cursor 首尾相接排列，不按分段时间；
+   *   - 渲染器的输出是连续的，缓冲按 cursor 首尾相接排列，不按分段时间；
    *   - 每个分段（约 15 秒）分批渲染，每批到了就排上，开始播放与 Seek 不必等整段解完；
    *   - Seek 从目标前 64 个 syncframe（约 2 秒）开始解码以重建渲染器状态，Worker 丢掉目标之前的输出；
    *   - 解码跟不上（缓冲来晚了）时整体顺延时钟，不让缓冲互相重叠；
    *   - 输入结束时取回渲染器留着的帧，只播到曲目时长为止（之后的房间尾音丢掉）；
    *   - Seek 与开始播放时短暂淡出 / 淡入，换渲染状态不出爆音；
-   *   - 输出模式、HRTF 与衰减可以在播放中修改（reconfigure / setGain）。
+   *   - 输出模式、耳机预设 与衰减可以在播放中修改（reconfigure / setGain）。
    */
   class JocEngine extends PcmEngine {
-    /** options: { mode: 'speaker' | 'binaural', gainDb, dataset, onClip(peak) } */
+    /** options: { stereo: boolean, gainDb, dataset, onClip(peak) } */
     constructor(onUpdate, onError, onEnded, options) {
       super(onUpdate, onError, onEnded);
-      this.mode = options.mode === 'binaural' ? 'binaural' : 'speaker';
+      this.mode = 'apple';
+      this.stereo = options.stereo;
+      this.alac = options.alac;
       this.gainDb = Number(options.gainDb) || 0;
       this.dataset = options.dataset;
       this.controls = options.controls || null;
@@ -967,9 +966,55 @@
       await this.pump(true);
     }
 
+    /** 浏览器把完整的 init + 分片解码并重采样到 DSP 所需的 48 kHz。 */
+    async spatialInput(segment) {
+      const signal = this.controller.signal;
+      const fragment = await this.playlist.load(segment, signal);
+      if (!this.stereo) return fragment;
+      if (!this.stereoInit) {
+        this.stereoInit = await this.playlist.load(this.playlist.init, signal);
+        if (this.alac) {
+          this.transcoder = new FlacTranscoder();
+          this.stereoInit = await this.transcoder.run('open', this.stereoInit);
+        }
+      }
+      const fragments = this.transcoder ? await this.transcoder.run('transcode', fragment) : [fragment];
+      // AAC 的重叠变换跨越分片；保留上一片作解码预滚，避免每个接缝都从静音开始。
+      const previous = this.aacHistory?.next === segment ? this.aacHistory : null;
+      const input = previous ? [previous.fragment, ...fragments] : fragments;
+      const bytes = new Uint8Array(input.reduce((n, part) => n + part.byteLength, this.stereoInit.byteLength));
+      bytes.set(new Uint8Array(this.stereoInit));
+      let offset = this.stereoInit.byteLength;
+      for (const part of input) {
+        bytes.set(new Uint8Array(part), offset);
+        offset += part.byteLength;
+      }
+      const context = this.context.sampleRate === this.rate ? this.context :
+        (this.decodeContext ??= new OfflineAudioContext(2, 1, this.rate));
+      const pcm = await context.decodeAudioData(bytes.buffer);
+      signal.throwIfAborted();
+      if (pcm.numberOfChannels > 2) throw new Error('Expected mono or stereo PCM');
+      const skip = previous?.frames || 0;
+      if (pcm.length <= skip) throw new Error('Empty decoded stereo fragment');
+      const frames = pcm.length - skip;
+      if (!this.alac) this.aacHistory = { next: this.playlist.segments[this.nextIndex + 1], fragment, frames };
+      const left = pcm.getChannelData(0), right = pcm.getChannelData(pcm.numberOfChannels - 1);
+      const output = new Float32Array(frames * 2);
+      for (let i = 0; i < frames; i++) {
+        output[2 * i] = left[skip + i];
+        output[2 * i + 1] = right[skip + i];
+      }
+      return output.buffer;
+    }
+
+    destroy() {
+      if (this.transcoder) this.transcoder.destroy();
+      super.destroy();
+    }
+
     /** 打开（或换模式后重新打开）Worker 里的渲染器 */
     openDecoder() {
-      return this.decoder.open({ mode: this.mode, gainDb: this.gainDb, dataset: this.dataset, controls: this.controls });
+      return this.decoder.open({ stereo: this.stereo, gainDb: this.gainDb, dataset: this.dataset, controls: this.controls });
     }
 
     setGain(gainDb) {
@@ -990,9 +1035,9 @@
     sceneAt() { return null; }
     watchScene() {}
 
-    /** 播放中换输出模式或 HRTF：Worker 重新打开渲染器，从当前位置 Seek（预滚按新的状态重建） */
+    /** 播放中换输出模式或 耳机预设：Worker 重新打开渲染器，从当前位置 Seek（预滚按新的状态重建） */
     reconfigure({ mode, dataset }) {
-      this.mode = mode === 'binaural' ? 'binaural' : 'speaker';
+      this.mode = mode;
       this.dataset = dataset;
       if (!this.playlist || !this.decoder) return Promise.resolve();
       this.reopen = true;
@@ -1092,7 +1137,7 @@
         while (this.nextIndex < segments.length && (first || segments[this.nextIndex].time < this.currentTime + 20)) {
           const seg = segments[this.nextIndex];
           decoding = false;
-          const encrypted = await this.playlist.load(seg, this.controller.signal);
+          const encrypted = await this.spatialInput(seg);
           if (gen !== this.generation) return;
           decoding = true;
           const decoded = await this.decoder.decode(encrypted, (part) => {
@@ -1114,7 +1159,7 @@
           this.finished = true;
           const tail = await this.decoder.finish();
           if (gen !== this.generation) return;
-          // 双耳内核留着的最后 961 个样本属于曲目；之后的房间尾音超出时长，播放在时长处结束
+          // 先取回管线里剩余的音频；房间尾音可能超出时长，播放在时长处结束
           const start = this.cursor !== null ? this.cursor : this.anchorTime;
           const frames = Math.min(tail.samples, Math.round(Math.max(0, (this.duration || 0) - start) * this.rate));
           if (frames > 0) {
@@ -1168,7 +1213,7 @@
     get live() { return Boolean(this.node); }
 
     async openDecoder() {
-      const options = { mode: this.mode, gainDb: this.gainDb, dataset: this.dataset, controls: this.controls };
+      const options = { stereo: this.stereo, gainDb: this.gainDb, dataset: this.dataset, controls: this.controls };
       const transfer = [];
       if (!this.liveTried) {
         this.liveTried = true;
@@ -1301,7 +1346,7 @@
         while (this.nextIndex < segments.length && segments[this.nextIndex].time < this.currentTime + 20) {
           const seg = segments[this.nextIndex];
           decoding = false;
-          const encrypted = await this.playlist.load(seg, this.controller.signal);
+          const encrypted = await this.spatialInput(seg);
           if (gen !== this.generation) return;
           decoding = true;
           await this.decoder.decode(encrypted);
@@ -2308,7 +2353,7 @@
        * 聚焦（0..1）、高度倍率与 16 路增益（LFE 与 15 个对象，由 solo / mute 里的编号算出，0 为 LFE）。
        * 朝向与站位跨曲目保留，增益、独奏与静音每首重新开始（对象编号因曲而异）
        */
-      this.spatial = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0, focus: 0, height: 1, gains: new Array(16).fill(1), solo: [], mute: [] };
+      this.spatial = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0, layers: 7, gains: new Array(16).fill(1), solo: [], mute: [] };
       this.spatialListeners = new Set();
       /** 声场界面是否打开（铺满视口，盖住歌词界面；歌词界面据此停掉自己的动画，见 lyrics/panel.mjs） */
       this.sceneOpen = false;
@@ -2405,7 +2450,7 @@
       if (icon) icon.removeAttribute('title');
       const label = icon ? icon.getAttribute('aria-label') : this.modeText();
       // JOC 渲染时图标后面注明，否则看不出没有走浏览器自己的解码
-      const joc = isJocMode(c.mode) ? t(c.mode === 'jocbin' ? 'player.jocBadgeBinaural' : 'player.jocBadgeSpeaker') : '';
+      const joc = isJocMode(c.mode) ? t('player.jocBadgeBinaural') : '';
       badge.replaceChildren(icon || label, ...(joc ? [el(doc, 'span', 'player-mode-joc', joc)] : []));
       badge.hidden = false;
       badge.title = t('player.qualityInfo');
@@ -2416,8 +2461,7 @@
     /** 播放方式：MSE · ALAC（浏览器直接解码）、ALAC → FLAC（转码）、E-AC-3 → 5.1 PCM（解码为多声道 PCM）、E-AC-3 → JOC（对象渲染） */
     modeText() {
       const c = this.current;
-      if (c.mode === 'joc2') return `E-AC-3 → ${t('player.jocSpeaker')}`;
-      if (c.mode === 'jocbin') return `E-AC-3 → ${t('player.jocBinaural', { dataset: this.pcm ? this.pcm.dataset : jocSettings().dataset })}`;
+      if (isJocMode(c.mode)) return `${codecName(c.codecs)} → ${t('player.jocBinaural', { dataset: this.pcm?.dataset || jocSettings().dataset })}`;
       if (c.mode === 'flac') return 'ALAC → FLAC';
       if (c.mode === 'ec3') {
         const channels = this.pcm && this.pcm.channels;
@@ -2443,14 +2487,14 @@
         [t('player.channels'), v.channels ? String(v.channels).split('/')[0] : ''],
         [t('player.jocGain'), joc ? `${jocSettings().gain} dB` : ''],
       ].filter(([, value]) => value);
-      const note = joc ? [t('player.jocNotice'), c.mode === 'joc2' && this.jocFallback && t('player.jocHrtfMissing')].filter(Boolean).join(' ')
+      const note = joc ? t(isEc3(c.codecs) ? 'player.atmosNotice' : 'player.scottyNotice')
         : t(c.mode === 'ec3' ? 'player.pcmNotice' : c.mode === 'flac' ? 'player.flacNotice' : 'player.mseNotice');
       const list = el(doc, 'div', 'quality-panel-list');
       panel.replaceChildren(
         el(doc, 'div', 'quality-panel-head', qualityIcon(c.badge, doc), el(doc, 'span', 'quality-panel-label', c.label || codecName(c.codecs))),
         el(doc, 'dl', 'quality-panel-specs', ...rows.flatMap(([key, value]) => [el(doc, 'dt', '', key), el(doc, 'dd', '', value)])),
         el(doc, 'p', 'quality-panel-note', note),
-        ...(isEc3(c.codecs) && jocStore ? this.jocSwitch(doc) : []),
+        ...(jocStore ? this.jocSwitch(doc) : []),
         el(doc, 'h3', 'quality-panel-heading', t('player.qualities')),
         list);
       const state = this.variantsOf(c);
@@ -2498,13 +2542,13 @@
       return state;
     }
 
-    /** 音质详情里的 JOC 开关（E-AC-3 曲目）：关闭 / Speaker 2.0 / 双耳，与设置中心的「播放方式」是同一项 */
+    /** 音质详情里的 耳机渲染开关：关闭 / Apple 空间音频，与设置中心的「播放方式」是同一项 */
     jocSwitch(doc) {
       const current = jocSettings().mode;
       const group = el(doc, 'div', 'quality-panel-joc');
       group.setAttribute('role', 'radiogroup');
       group.setAttribute('aria-label', t('player.jocHeading'));
-      for (const [mode, key] of [['off', 'set.joc.off'], ['speaker', 'set.joc.speaker'], ['binaural', 'set.joc.binaural']]) {
+      for (const [mode, key] of [['off', 'set.joc.off'], ['apple', 'set.joc.apple']]) {
         const button = el(doc, 'button', 'quality-panel-joc-option', t(key));
         button.type = 'button';
         button.setAttribute('role', 'radio');
@@ -2547,13 +2591,13 @@
 
     /** 打开声场界面（按需加载 joc/scene.mjs）；不是双耳渲染时先切到双耳 */
     async openSpatial() {
-      if (jocStore && jocSettings().mode !== 'binaural') jocStore.set({ mode: 'binaural' });
+      if (jocStore && jocSettings().mode !== 'apple') jocStore.set({ mode: 'apple' });
       const scene = await import('/assets/joc/scene.mjs');
       scene.open(this);
     }
 
     /**
-     * JOC 设置变了（设置中心、音质详情或其他标签页，见 app.mjs）：正在用 JOC 播放时，衰减立即生效，换输出方式或 HRTF
+     * JOC 设置变了（设置中心、音质详情或其他标签页，见 app.mjs）：正在用 JOC 播放时，衰减立即生效，换输出方式或 耳机预设
      * 从当前位置继续；在 JOC 与浏览器自己的解码之间切换要换播放方式，正在播放时从当前位置重新开始，暂停时等下次播放
      */
     jocChanged() {
@@ -2563,24 +2607,21 @@
       this.jocMode = joc.mode;
       this.applyVolume();
       if (!c) return;
-      if (isEc3(c.codecs)) {
-        const pcm = this.pcm instanceof JocEngine ? this.pcm : null;
-        const mode = joc.mode === 'binaural' ? 'binaural' : 'speaker';
-        const reconfigure = pcm && (mode !== pcm.mode || (mode === 'binaural' && joc.dataset !== pcm.dataset));
-        if (pcm && joc.gain !== pcm.gainDb) pcm.setGain(joc.gain);
-        // 还在选择播放方式（加载中）时，方式或 HRTF 变了就按新设置重新开始
-        if (this.attempting && (joc.mode !== previous || reconfigure)) { this.replay(); return; }
-        if (pcm && joc.mode !== 'off') {
-          if (reconfigure) {
-            this.jocFallback = false;
-            this.pcm.clipped = false;
-            this.pcm.reconfigure({ mode, dataset: joc.dataset }).catch(() => {});
-            c.mode = mode === 'binaural' ? 'jocbin' : 'joc2';
-          }
-        } else if (joc.mode !== previous) {
-          if (this.transport().paused) this.jocStale = true;
-          else { this.replay(); return; }
+      const pcm = this.pcm instanceof JocEngine ? this.pcm : null;
+      const mode = joc.mode;
+      const reconfigure = pcm && (mode !== pcm.mode || joc.dataset !== pcm.dataset);
+      if (pcm && joc.gain !== pcm.gainDb) pcm.setGain(joc.gain);
+      // 还在选择播放方式（加载中）时，方式或 耳机预设 变了就按新设置重新开始
+      if (this.attempting && (joc.mode !== previous || reconfigure)) { this.replay(); return; }
+      if (pcm && joc.mode !== 'off') {
+        if (reconfigure) {
+          this.pcm.clipped = false;
+          this.pcm.reconfigure({ mode, dataset: joc.dataset }).catch(() => {});
+          c.mode = 'apple';
         }
+      } else if (joc.mode !== previous) {
+        if (this.transport().paused) this.jocStale = true;
+        else { this.replay(); return; }
       }
       this.renderMode();
     }
@@ -2664,14 +2705,14 @@
       if (this.pcm) {
         const param = this.pcm.gain.gain;
         if (param.cancelScheduledValues && this.pcm.context) param.cancelScheduledValues(this.pcm.context.currentTime);
-        param.value = this.volume * this.mixGain;
+        param.value = this.baseGain(c, c?.mode) * this.mixGain;
       }
       this.mixer.volumeChanged();
     }
 
     /** 某首歌的基础音量（不含过渡的增益）：PCM 为滑块的值，<audio> 播放非空间音频（ALAC / 立体声 AAC）时再乘补偿 */
     baseGain(item, mode) {
-      if (isPcmMode(mode)) return this.volume;
+      if (isPcmMode(mode) && mode !== 'apple') return this.volume;
       const db = item && !isSpatialItem(item) ? Number(jocSettings().stereoGain) || 0 : 0;
       return this.volume * 10 ** (Math.min(0, db) / 20);
     }
@@ -2683,7 +2724,7 @@
       if (c && isPcmMode(c.mode) && this.pcm) {
         const param = this.pcm.gain.gain;
         param.cancelScheduledValues(this.pcm.context.currentTime);
-        param.setTargetAtTime(this.volume * gain, this.pcm.context.currentTime, 0.012);
+        param.setTargetAtTime(this.baseGain(c, c.mode) * gain, this.pcm.context.currentTime, 0.012);
       } else {
         this.audio.volume = Math.min(1, Math.max(0, this.baseGain(c, 'mse') * elementMixGain(gain)));
       }
@@ -2721,7 +2762,7 @@
     updatePcm() {
       this.renderProgress();
       const pcm = this.pcm;
-      const key = pcm ? [pcm.serial || (pcm.serial = ++pcmSerial), pcm.paused, pcm.seeking, pcm.failed, pcm.gaveUp, pcm.channels, pcm.dataset, this.jocFallback, this.loading, this.current && this.current.mode].join() : '';
+      const key = pcm ? [pcm.serial || (pcm.serial = ++pcmSerial), pcm.paused, pcm.seeking, pcm.failed, pcm.gaveUp, pcm.channels, pcm.dataset, this.loading, this.current && this.current.mode].join() : '';
       if (key === this.pcmKey) return;
       this.pcmKey = key;
       this.renderToggle();
@@ -3522,7 +3563,7 @@
       if (!force && this.current && this.current.id === item.id) { this.toggle(); return; }
       this.jocMode = jocSettings().mode;
       this.jocStale = false;
-      this.jocFallback = false;
+
       const modes = detectModes(item.codecs);
       if (!modes.length) {
         this.showError(() => t('player.errorCodec', { codecs: item.codecs, hint: fallbackHint() }));
@@ -3567,13 +3608,17 @@
             return;
           }
           lastError = err;
-          // 双耳不可用时退回 Speaker 2.0，音质详情里说明原因
-          if (mode === 'jocbin') this.jocFallback = true;
           console.warn(`[am-hook] ${mode} 播放失败，尝试下一种方式`, err);
         }
       }
 
       this.teardown();
+      if (modes[0] === 'apple') {
+        this.setLoading(false);
+        this.showError(() => `${t('player.jocHeading')} · ${lastError?.message || item.codecs}`);
+        this.emit();
+        return;
+      }
       failedCodecs.add(item.codecs);
       this.unsupportedListeners.forEach((fn) => fn(item.codecs));
       const detail = lastError && lastError.message ? ` (${lastError.message})` : '';
@@ -3609,7 +3654,8 @@
         const controls = this.spatial.track === item.track ? this.spatial
           : { ...this.spatial, track: item.track, gains: new Array(16).fill(1), solo: [], mute: [] };
         engine = new JocLiveEngine(onUpdate, onError, onEnded, {
-          mode: mode === 'jocbin' ? 'binaural' : 'speaker',
+          stereo: !isEc3(item.codecs),
+          alac: /^alac$/i.test(item.codecs),
           gainDb: joc.gain,
           dataset: joc.dataset,
           controls,
@@ -3633,7 +3679,7 @@
       if (isPcmMode(mode)) {
         this.pcm = this.createPcm(mode, item);
         this.useSpatialOf(this.pcm);
-        this.pcm.gain.gain.value = this.volume;
+        this.pcm.gain.gain.value = this.baseGain(item, mode);
         await this.pcm.load(item.m3u8Url);
         if (token !== this.playToken) return;
         this.current.duration = this.pcm.duration;
@@ -3720,7 +3766,6 @@
       this.pendingTrack = null;
       this.jocMode = jocSettings().mode;
       this.jocStale = false;
-      this.jocFallback = isEc3(item.codecs) && jocSettings().mode === 'binaural' && mode !== 'jocbin';
       this.current = { ...item, mode, duration: voice.duration };
       this.applyVolume();
       this.showError('');

@@ -1,0 +1,27 @@
+{
+  "files": {
+    "HRIR_General.ir": "c9c7d6cdb62de4f0f616c4239b409dab276320901455ec79c253d7269df02eaa",
+    "BRIR_General_2026.ir": "dd500038564afe129ad76ea371e06dadce5800a99680f5c2caaf1d0f2dc43ad3",
+    "Reverb_General_2026.ir": "3c342511867633e92e0a01202df3162c455bc95ac2171eaf5cc55ae674b0a6eb",
+    "aufx-scty-appl-headphone-general-stereo.aupreset": "640d857d619eaafaa7f2895da3e8bc8daa7b76cd2c65988c0fc9ecb6b8b7e456",
+    "aumx-3dem-appl-headphone-general-stereo.aupreset": "35d4a58ebc9df86e2917560d979713a8cd2e63f2a7bab98590e13ebb2a303e8e",
+    "aumx-3dem-appl-headphone-general-multichannel.aupreset": "d1c4fd3d3902826f515a481a0f64cc17a733e25b18b648088a010b81811f04ec",
+    "HRIR_Movie.ir": "79aacc1a89623c514427f939f1b9a9c9fbf79824606173d92c2a47e46dc311dc",
+    "BRIR_Movie_2026.ir": "932edcc17064728fb70b61205a624739982ed315702456510c4f40236a011200",
+    "Reverb_Movie_2026.ir": "320a536e7f525c8beb09eabfb3f8c7717b51cdf5b694712ab042c69c39be9b58",
+    "aufx-scty-appl-headphone-movie-stereo.aupreset": "19355746b14b4b5dcfb36b12f19feb5312afb5e68c3d4b22e3e62d81eca2f71f",
+    "aumx-3dem-appl-headphone-movie-stereo.aupreset": "5fe6e0473a20640766da72cf83e1c19ab5b220ab181173e1e5b37d1ed3610429",
+    "aumx-3dem-appl-headphone-movie-multichannel.aupreset": "f14d5c175996b28236ac55fb7f9cf4335ce917a9c9aa2c6792f9a32967be0a9b",
+    "aufx-ldnm-appl-headphone.aupreset": "02c54ae221902a3ee87ee61837b6b0f846b5dc4c46214a32c0352abfaf4946b2",
+    "aufx-cfrk-appl-headphone.aupreset": "64c591e2f027159da9eea50057ea56168753df102d84c5c3648935e6e69ffb26"
+  },
+  "tables": {
+    "arm64_sha256": "f4e8813edcb2d53eec6c77ff68f1620315b71f984249e14105483aac6f85a535",
+    "addresses": [
+      "0x557578",
+      "0x55e8a4",
+      "0x55755c"
+    ],
+    "sha256": "6e1f3bfa6870ce8224862d1a71d3492d92c24e9b74421beee8f6eda6c83287d8"
+  }
+}

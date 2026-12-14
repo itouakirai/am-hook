@@ -822,24 +822,26 @@ export function mount({ root, signal, onLangChange, toast }) {
     });
 
     const [mode, syncMode] = radios(t('set.jocMode'), OPTIONS.joc.mode.map((v) => [v, t(`set.joc.${v}`)]), (v) => setJoc({ mode: v }));
-    playControls.push(({ joc }) => syncMode(joc.mode));
+    const modeRow = row(t('set.joc'), t('set.jocModeOffDesc'), mode, { wide: true });
+    const modeDesc = modeRow.querySelector('.set-desc');
+    playControls.push(({ joc }) => {
+      syncMode(joc.mode);
+      modeDesc.textContent = t(joc.mode === 'apple' ? 'set.jocModeDesc' : 'set.jocModeOffDesc');
+    });
 
-    // HRTF：SADIE II 数据库的 20 位受试者
+    // 耳机 DSP 预设
     const dataset = el('select', { className: 'set-select' }, ...OPTIONS.joc.dataset.map((name) => el('option', { value: name, textContent: name })));
     dataset.setAttribute('aria-label', t('set.jocDataset'));
     dataset.addEventListener('change', () => setJoc({ dataset: dataset.value }));
     const datasetRow = row(t('set.jocDataset'), t('set.jocDatasetDesc'), dataset);
-    datasetRow.querySelector('.set-desc').append(' ', el('a', {
-      href: 'https://www.york.ac.uk/sadie-project/database.html', target: '_blank', rel: 'noopener noreferrer', textContent: t('set.jocDatasetLink'),
-    }));
     const gainRow = row(t('set.jocGain'), t('set.jocGainDesc'), dbInput(t('set.jocGain'), -60, 'gain'));
     playControls.push(({ joc }) => {
       dataset.value = joc.dataset;
-      datasetRow.hidden = joc.mode !== 'binaural';
+      datasetRow.hidden = joc.mode === 'off';
       gainRow.hidden = joc.mode === 'off';
     });
     const spatialSection = section('spatial', 'set.spatialSection',
-      spatialRow, row(t('set.joc'), t('set.jocModeDesc'), mode, { wide: true }), datasetRow, gainRow);
+      spatialRow, modeRow, datasetRow, gainRow);
 
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿
     const volume = section('volume', 'set.volume',

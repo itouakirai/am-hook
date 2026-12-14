@@ -146,9 +146,8 @@ export const OPTIONS = {
   },
   // JOC 对象渲染（E-AC-3 Dolby Atmos，player.js 的 JocEngine）：off 为浏览器自己的解码（MSE / 内置 EC-3 PCM）
   joc: {
-    mode: ['off', 'speaker', 'binaural'],
-    // 双耳渲染的 HRTF：约克大学 SADIE II 数据库的 20 位受试者（web/joc/hrtf/*.jochrtf）
-    dataset: ['D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'],
+    mode: ['off', 'apple'],
+    dataset: ['General', 'Movie'],
   },
 };
 
@@ -240,7 +239,7 @@ export const DEFAULTS = {
     mode: 'off',
     // 输出衰减（dB，-60–0）：15 个对象叠加可能超过满刻度，削波时播放器会提示
     gain: 0,
-    dataset: 'D2',
+    dataset: 'General',
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿（dB，-20–0）：全景声及其双耳、缩混版本通常比立体声母带小声，
     // 调低立体声让切歌时音量接近
     stereoGain: 0,
@@ -285,7 +284,7 @@ function clean(section, raw) {
   }
   if (section === 'joc') {
     return {
-      mode: oneOf(r.mode, OPTIONS.joc.mode, d.mode),
+      mode: oneOf(['speaker', 'binaural'].includes(r.mode) ? 'apple' : r.mode, OPTIONS.joc.mode, d.mode),
       gain: int(r.gain, -60, 0, d.gain),
       dataset: oneOf(r.dataset, OPTIONS.joc.dataset, d.dataset),
       stereoGain: int(r.stereoGain, -20, 0, d.stereoGain),

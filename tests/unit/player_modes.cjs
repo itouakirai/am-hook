@@ -22,23 +22,21 @@ test('EC-3 selects PCM when native playback is unavailable', () => {
   assert.deepEqual(detectModes('ec-3'), ['ec3']);
 });
 
-test('JOC object rendering comes first for EC-3 when enabled: binaural, then Speaker 2.0, then the usual modes', () => {
+test('Apple headphone rendering is available for Atmos, AAC and ALAC', () => {
   global.Worker = function Worker() {};
   global.AudioContext = function AudioContext() {};
   global.AmDecrypt = { supported: () => true };
   global.MediaSource = { isTypeSupported: () => true };
-  let settings = { mode: 'binaural', gain: 0, dataset: 'D2' };
+  let settings = { mode: 'apple', gain: 0, dataset: 'General' };
   useJocSettings({ get: () => settings, set: () => {} });
   try {
-    assert.deepEqual(detectModes('ec-3'), ['jocbin', 'joc2', 'mse', 'ec3']);
-    settings = { ...settings, mode: 'speaker' };
-    assert.deepEqual(detectModes('ec-3'), ['joc2', 'mse', 'ec3']);
-    // only E-AC-3 is affected
-    assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
+    assert.deepEqual(detectModes('ec-3'), ['apple']);
+    assert.deepEqual(detectModes('alac'), ['apple']);
+    assert.deepEqual(detectModes('mp4a.40.2'), ['apple']);
     settings = { ...settings, mode: 'off' };
     assert.deepEqual(detectModes('ec-3'), ['mse', 'ec3']);
     // JOC needs the same Worker / WebAssembly / Web Audio support as the PCM fallback
-    settings = { ...settings, mode: 'speaker' };
+    settings = { ...settings, mode: 'apple' };
     global.AudioContext = undefined;
     assert.deepEqual(detectModes('ec-3'), ['mse']);
   } finally {
@@ -54,7 +52,7 @@ test('the queue prefers Dolby Atmos over ALAC only while JOC rendering is on', (
   ];
   const order = () => sortVariants(variants).map((v) => v.group_id.split('-')[1]);
   assert.deepEqual(order(), ['alac', 'atmos', 'stereo']);
-  useJocSettings({ get: () => ({ mode: 'speaker', gain: 0, dataset: 'D2' }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'apple', gain: 0, dataset: 'General' }), set: () => {} });
   try {
     assert.deepEqual(order(), ['atmos', 'alac', 'stereo']);
   } finally {
@@ -90,7 +88,7 @@ test('the playback quality setting picks the tier, falls back down, and gates Do
   assert.equal(pick('high', 'always'), 'audio-atmos-2768');
   assert.equal(pick('efficient', 'always'), 'audio-HE-stereo-64');
   assert.equal(pick('hires', 'auto'), 'audio-alac-stereo-192000-24');
-  useJocSettings({ get: () => ({ mode: 'binaural', gain: 0, dataset: 'D2' }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'apple', gain: 0, dataset: 'General' }), set: () => {} });
   try {
     assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');
     assert.equal(pick('hires', 'off'), 'audio-alac-stereo-192000-24');
@@ -107,7 +105,7 @@ test('the non-spatial volume trim attenuates only the audio element and never sp
     volume: 0.8, audio: { volume: 1 }, pcm: null, current: { codecs: 'alac' }, mixGain: 1, mixer: { volumeChanged() {} },
   });
   const apply = () => player.applyVolume();
-  useJocSettings({ get: () => ({ mode: 'binaural', gain: 0, dataset: 'D2', stereoGain: -6 }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'apple', gain: 0, dataset: 'General', stereoGain: -6 }), set: () => {} });
   try {
     apply();
     assert.ok(Math.abs(player.audio.volume - 0.8 * 10 ** (-6 / 20)) < 1e-9);
