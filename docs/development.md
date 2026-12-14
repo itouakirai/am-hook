@@ -14,11 +14,11 @@ The binary is written to `target/release/am-hook` (`am-hook.exe` on Windows). Al
 
 | Asset (under `web/`) | Source | Rebuild |
 |---|---|---|
-| `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm`, `joc/joc.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm`, `crates/joc-wasm` (and the crates they use) | `rustup target add wasm32-unknown-unknown` and [binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` (or `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`), then `scripts/build-wasm.sh`. `hook.wasm`, `media.wasm` and `joc.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; temari, AES and joc-core stay at `opt-level` 3 because they are hot paths). Commit only `wasm-opt`-optimized output |
+| `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm` (and the crates they use) | `rustup target add wasm32-unknown-unknown` and [binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` (or `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`), then `scripts/build-wasm.sh`. `hook.wasm` and `media.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; temari and AES stay at `opt-level` 3 because they are hot paths). Commit only `wasm-opt`-optimized output |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <path-to-typescript-package>` |
 | `lyrics/amll-core.mjs`, `lyrics/amll.css` | `@applemusic-like-lyrics/core`, see [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules>` |
 | `ec3/ec3.wasm`, `ec3/runtime.mjs` | `@mediabunny/ac3` 1.59.1 | `node scripts/extract-ec3.mjs`, see [ec3/SOURCE.md](../web/ec3/SOURCE.md) |
-| `joc/hrtf/*.jochrtf` | SADIE II SOFA files, compiled by am-hook-joc | Not rebuilt here, see [joc/NOTICE.md](../web/joc/NOTICE.md) |
+| `joc/spatial.mjs`, `joc/spatial.wasm` | `vendor/apple-spatial` | Emscripten 4.0.23, `python scripts/build-apple-spatial.py`. Embeds the supplied General and Movie assets and Scotty tables. `audio/emdf/sha256.cpp` uses Brad Conte’s public-domain SHA-256 implementation in place of the Windows BCrypt backend |
 
 The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) needs only Node and writes `dist/` from the same asset table.
 
@@ -43,7 +43,7 @@ The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) need
 
 `tests/run.mjs` passes the Playwright package to each browser script: `$PLAYWRIGHT`, else `target/pw/node_modules/playwright-core` when present, else `playwright` from `node_modules`. Live scripts read the server from `AM_HOOK_URL` (default `http://127.0.0.1:8888`). A filter keeps the files whose name contains it, e.g. `node tests/run.mjs ui library`. Every script can also be run directly: `node tests/ui/library_ui.cjs <playwright>`.
 
-Rust unit tests cover the browser media core (PlayReady and Widevine license decryption, CENC/CBCS including the length-preserving in-place path, caption repair, defragmentation), URL parsing, m3u8 parsing, MP4 box patching (including that the in-place wasm path matches the parallel path), the asset table, cache deduplication and the MV endpoints. `crates/joc-core` checks the JOC renderer bit-exactly against am-hook-joc's reference digests on a fixture of real Atmos metadata (Speaker 2.0, binaural, reset, every HRTF field). Offline integration tests also check that Apple CDN URLs are not proxied.
+Rust unit tests cover the browser media core (PlayReady and Widevine license decryption, CENC/CBCS including the length-preserving in-place path, caption repair, defragmentation), URL parsing, m3u8 parsing, MP4 box patching (including that the in-place wasm path matches the parallel path), the asset table, cache deduplication and the MV endpoints. Offline integration tests also check that Apple CDN URLs are not proxied.
 
 <details>
 <summary><b>tests/unit: offline, Node only</b></summary>
@@ -52,7 +52,7 @@ Rust unit tests cover the browser media core (PlayReady and Widevine license dec
 |---|---|
 | `serverless.mjs` | The serverless backend (Vercel and Cloudflare entries) and the `dist/` layout |
 | `alac_check.mjs` | ALAC check: escape-frame end verdicts (including the cases from issue #136), moof / init parsing, the prefetch key in multi-DRM playlists, bandwidth verdicts |
-| `joc_wasm.mjs` | `web/joc/joc.wasm` against the same reference digests as `crates/joc-core`, all 20 HRTF fields, an invalid HRTF, and the real-time factor of both modes |
+| `apple_spatial.mjs` | Headphone impulse response and head rotation against the native APO reference |
 | `automix.cjs` | AutoMix planning from Apple's audio analysis: loudness curves, beats and vocals → overlap, gain and rate |
 | `agent_duet.mjs` | Duet sides of TTML lyrics (`duetSides`, matching AMLL line by line) |
 | `download_core.mjs` | ZIP / ZIP64, iTunes tags, file name templates, album name suffix, quality choice |

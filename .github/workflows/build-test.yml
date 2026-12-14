@@ -58,7 +58,7 @@ jobs:
         run: cargo test --workspace --verbose
 
       - name: Run Node unit tests
-        # tests/unit/ 全部：serverless 后端与 dist/ 的生成、ALAC 检测、JOC 渲染（web/joc/joc.wasm 与参考摘要逐位一致）、
+        # tests/unit/ 全部：serverless 后端与 dist/ 的生成、ALAC 检测、耳机 DSP 与原生 APO 参考输出比对、
         # AutoMix 规划、歌词对唱、下载核心（ZIP / 标签 / 文件名模板）、限流退避、播放器与 MV 播放列表 / 字幕。
         # 离线，只需要 runner 自带的 Node；结果与平台无关，只在 Linux 跑
         if: runner.os == 'Linux'

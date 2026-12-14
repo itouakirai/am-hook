@@ -33,7 +33,7 @@ By default **decryption happens entirely in the browser**. The server only talks
 
 - **Every quality**: lossless ALAC (up to 24-bit / 192 kHz), Dolby Atmos, AAC, HE-AAC, binaural and downmix, plus music videos up to 4K Dolby Vision with Atmos audio.
 - **Decrypted in the browser**: WebAssembly in Web Workers; media never passes through the server.
-- **Plays anywhere**: built-in gapless player with a shared queue and AutoMix transitions planned from Apple Music's audio analysis, ALAC-to-FLAC and EC-3-to-PCM fallbacks, system media controls, and optional Dolby Atmos object rendering (JOC) to stereo speakers or binaural headphones right in the browser.
+- **Plays anywhere**: built-in gapless player with a shared queue and AutoMix transitions planned from Apple Music's audio analysis, ALAC-to-FLAC and EC-3-to-PCM fallbacks, system media controls, and optional Apple headphone processing for stereo and native Dolby Atmos objects.
 - **Feels like music.apple.com**: search, For You (your account's Home page), New, Top Charts, Radio, album / playlist / artist / editorial pages, and synced lyrics rendered by [AMLL](https://github.com/amll-dev/applemusic-like-lyrics).
 - **Downloads done properly**: per-track or whole albums / playlists, iTunes tags, cover art and lyrics, ZIP / folder / file output with name templates. Motion artwork can be saved with albums / playlists, and any cover can be saved on its own by right-click or long-press (still or motion, with a choice of quality).
 - **ALAC check**: without requesting `/key`, finds the ALAC escape frames whose end was overwritten across a whole album, with the packaging date and the real bit depth and bandwidth of the first 15 seconds.
@@ -119,8 +119,10 @@ A function cannot reach a wrapper-lite on your machine, so pages use your local 
 
 Questions, feedback and discussion: the Telegram group [@apple_music_alac](https://t.me/apple_music_alac). Bug reports and feature requests are still welcome in [Issues](https://github.com/itouakirai/am-hook/issues).
 
+The headphone processor in `vendor/apple-spatial` comes from the supplied `win-airpods-spatial-new` reconstruction. Its original Apple IRs and presets are identified in `vendor/apple-spatial/assets/manifest.json`.
+
 ## License
 
 am-hook is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (AGPL-3.0-only), because the web UI embeds the AGPL-licensed [AMLL](https://github.com/amll-dev/applemusic-like-lyrics) lyric player. If you run a modified version as a network service, you must offer its users the corresponding source.
 
-Bundled third-party components keep their own licenses: `crates/temari` (MIT), the hls.js CEA-608 parser (Apache-2.0, `vendor/cea608/LICENSE`), `@mediabunny/ac3` (MPL-2.0, `web/ec3/LICENSE.txt`), AMLL with its dependencies (AGPL-3.0-only, `vendor/amll`), the JOC renderer from am-hook-joc (AGPL-3.0-only or MIT, `crates/joc-core/LICENSE`), the lyric artwork background from YouLyPlus (MIT, notice in `web/lyrics/backdrop-render.mjs`) and the SADIE II HRTF fields (Apache-2.0, see `web/joc/NOTICE.md`).
+Bundled third-party components keep their own licenses: `crates/temari` (MIT), the hls.js CEA-608 parser (Apache-2.0, `vendor/cea608/LICENSE`), `@mediabunny/ac3` (MPL-2.0, `web/ec3/LICENSE.txt`), AMLL with its dependencies (AGPL-3.0-only, `vendor/amll`), and the lyric artwork background from YouLyPlus (MIT, notice in `web/lyrics/backdrop-render.mjs`).

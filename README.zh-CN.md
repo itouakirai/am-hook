@@ -33,7 +33,7 @@
 
 - **全部音质**：无损 ALAC（最高 24-bit / 192 kHz）、杜比全景声、AAC、HE-AAC、双耳与缩混版本，以及最高 4K 杜比视界、全景声音轨的 MV。
 - **浏览器内解密**：Web Worker 中的 WebAssembly 完成解密，媒体数据不经过服务器。
-- **到处都能播**：内置无缝衔接的播放器与播放队列，按 Apple Music 音频分析规划的 AutoMix 过渡，ALAC 转 FLAC、EC-3 转 PCM 兜底，支持系统媒体控制；还可以在浏览器内把杜比全景声对象（JOC）渲染为立体声扬声器或双耳耳机输出。
+- **到处都能播**：内置无缝衔接的播放器与播放队列，按 Apple Music 音频分析规划的 AutoMix 过渡，ALAC 转 FLAC、EC-3 转 PCM 兜底，支持系统媒体控制；还可为立体声和杜比全景声对象启用 Apple 耳机空间音频处理。
 - **与 music.apple.com 一样的体验**：搜索、为你推荐（账号的个性化主页）、新发现、排行榜、广播，专辑 / 歌单 / 艺人 / 编辑页，以及由 [AMLL](https://github.com/amll-dev/applemusic-like-lyrics) 渲染的逐字歌词。
 - **完整的下载**：单曲或整张专辑 / 歌单，写入 iTunes 标签、封面与歌词，可保存为 ZIP / 文件夹 / 逐个文件，支持文件名模板。动态封面可随专辑 / 歌单一起保存，任何封面都能右键或长按单独保存（静态或动态，可选清晰度）。
 - **ALAC 检测**：不请求 `/key`，找出整张专辑中末尾被覆盖的 ALAC 原样帧，并给出打包日期与前 15 秒的实际位深、频宽。
@@ -119,8 +119,10 @@ am-hook --listen 0.0.0.0:8888 --wrapper-url http://127.0.0.1:12340
 
 使用问题、反馈与讨论：Telegram 群组 [@apple_music_alac](https://t.me/apple_music_alac)。Bug 与功能建议仍欢迎提交到 [Issues](https://github.com/itouakirai/am-hook/issues)。
 
+`vendor/apple-spatial` 中的耳机处理器来自提供的 `win-airpods-spatial-new` 重建实现，Apple 原始脉冲响应和预设的摘要见 `vendor/apple-spatial/assets/manifest.json`。
+
 ## 许可证
 
 am-hook 以 [GNU Affero 通用公共许可证 v3.0（仅此版本）](LICENSE)（AGPL-3.0-only）发布，因为 Web 界面内嵌了以 AGPL 授权的 [AMLL](https://github.com/amll-dev/applemusic-like-lyrics) 歌词播放器。如果将修改后的版本作为网络服务运行，需要向其用户提供对应的源代码。
 
-内置的第三方组件保留各自的许可证：`crates/temari`（MIT）、hls.js CEA-608 解析器（Apache-2.0，`vendor/cea608/LICENSE`）、`@mediabunny/ac3`（MPL-2.0，`web/ec3/LICENSE.txt`）、AMLL 及其依赖（AGPL-3.0-only，`vendor/amll`）、来自 am-hook-joc 的 JOC 渲染器（AGPL-3.0-only 或 MIT，`crates/joc-core/LICENSE`）、来自 YouLyPlus 的歌词封面背景（MIT，声明见 `web/lyrics/backdrop-render.mjs`），以及 SADIE II HRTF 场（Apache-2.0，见 `web/joc/NOTICE.md`）。
+内置的第三方组件保留各自的许可证：`crates/temari`（MIT）、hls.js CEA-608 解析器（Apache-2.0，`vendor/cea608/LICENSE`）、`@mediabunny/ac3`（MPL-2.0，`web/ec3/LICENSE.txt`）、AMLL 及其依赖（AGPL-3.0-only，`vendor/amll`），以及来自 YouLyPlus 的歌词封面背景（MIT，声明见 `web/lyrics/backdrop-render.mjs`）。

@@ -68,6 +68,15 @@ async function openContext(browser, { width = 1280, height = 900, colorScheme = 
       const savedPlay = await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).playback);
       assert.deepEqual({ wifi: savedPlay.wifi, cellular: savedPlay.cellular, spatial: savedPlay.spatial }, { wifi: 'hires', cellular: 'efficient', spatial: 'always' });
       assert.equal(await page.locator('#play-quality .set-tiers >> nth=1 >> [aria-checked="true"]').textContent().then((s) => /HE-AAC/.test(s)), true);
+      const appleMode = page.getByRole('radio', { name: 'Apple 空间音频', exact: true });
+      const modeDesc = page.locator('#spatial .set-row').filter({ has: appleMode }).locator('.set-desc');
+      assert.match(await modeDesc.textContent(), /浏览器的标准音频输出/);
+      await appleMode.click();
+      assert.match(await modeDesc.textContent(), /Scotty.*E-AC-3\/JOC/);
+      await page.getByRole('combobox', { name: '耳机预设' }).selectOption('Movie');
+      const joc = await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).joc);
+      assert.equal(joc.mode, 'apple');
+      assert.equal(joc.dataset, 'Movie');
       // 方向键切换 Wi-Fi 音质（从 hires 左移到 lossless）
       await page.locator('#play-quality .set-tiers >> nth=0 >> [aria-checked="true"]').focus();
       await page.keyboard.press('ArrowLeft');
@@ -92,7 +101,8 @@ async function openContext(browser, { width = 1280, height = 900, colorScheme = 
       await page.goto('http://am.test/settings#naming');
       assert.equal(await page.locator('#download').isVisible(), true);
       assert.match(await page.title(), /^下载 · 设置 · am-hook$/);
-      assert.equal(await page.locator('#toc .set-toc-link[data-toc-for="naming"]').getAttribute('aria-current'), 'location');
+      // 等待平滑滚动结束、滚动监听器重新选中深链接对应的分组。
+      await page.locator('#toc .set-toc-link[data-toc-for="naming"][aria-current="location"]').waitFor();
       await page.selectOption('#quality select >> nth=0', 'aac');
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).download.codec), 'aac');
 

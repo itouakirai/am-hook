@@ -1939,7 +1939,7 @@ html[dir="rtl"] .lyrics-controls .player .volume::-moz-range-track { background:
   color: rgba(255, 255, 255, .5); font-size: 11px; font-weight: 600;
 }
 .quality-panel-status { margin: 4px 0; padding: 0 6px; color: rgba(255, 255, 255, .55); font-size: 12px; }
-/* E-AC-3 曲目的 JOC 开关（关闭 / Speaker 2.0 / 双耳），同设置中心的分段按钮 */
+/* 耳机空间音频开关（关闭 / Apple 空间音频），同设置中心的分段按钮 */
 .quality-panel-joc { display: flex; gap: 2px; margin: 0 6px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, .08); }
 .quality-panel-joc-option {
   flex: 1; min-width: 0; padding: 5px 4px; border: 0; border-radius: 7px; background: transparent; color: rgba(255, 255, 255, .7);
@@ -1984,7 +1984,7 @@ html[dir="rtl"] .lyrics-controls .player .volume::-moz-range-track { background:
   align-self: center; max-width: min(520px, calc(100% - 32px)); margin: 10px 16px 0; padding: 8px 12px; border-radius: 10px;
   background: rgba(245, 180, 84, .14); color: var(--warn); font-size: 12px; line-height: 1.45; text-align: center;
 }
-.joc-scene-message[hidden] { display: none; }
+.joc-scene-message[hidden], .joc-scene-mixer[hidden] { display: none; }
 .joc-scene-bottom { display: flex; flex-direction: column; gap: 10px; margin-top: auto; padding: 0 16px max(14px, env(safe-area-inset-bottom)); }
 .joc-scene-mixer { display: flex; gap: 4px; align-self: center; max-width: 100%; overflow-x: auto; padding: 4px; border-radius: 12px; background: rgba(0, 0, 0, .35); scrollbar-width: none; }
 .joc-scene-chip {

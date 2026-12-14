@@ -32,7 +32,7 @@ In the browser (`web/decrypt/decrypt.js`):
 2. The media m3u8 is fetched directly from `aod.itunes.apple.com` (the CDN allows CORS and Range requests) and parsed into the init segment, fragment byte ranges and the key used by each fragment.
 3. Fragments under the prefetch key (`skd://itunes.apple.com/P000000000/s1/e1`, usually only the first one, sometimes more) use the template embedded in the wasm; once the playlist switches to the track key, the rest use the track template from `/key`.
 4. Fragments are fetched with Range requests and decrypted in place by a Worker pool (one `hook.wasm` instance per Worker). The decryption code lives in `crates/am-mp4`.
-5. **Playback**: decrypted fragments feed MSE when the original codec is supported. If ALAC is unavailable but FLAC-in-MP4 is, the on-demand `flac.wasm` losslessly converts ALAC packets to FLAC frames and remuxes them into small fMP4 fragments. EC-3 uses MSE when supported, otherwise the on-demand `ec3.wasm` decoder plays 5.1/7.1 PCM through Web Audio (no Atmos object rendering). With JOC object rendering on, `joc/decode-worker.js` decodes the core with `ec3.wasm` and renders the objects with `joc.wasm` (`crates/joc-core`); with AudioWorklet available, fragments are only split into queued syncframes that are rendered frame by frame along the playback position reported by `joc/output-worklet.js` (only ~0.1 s ahead, so the spatial scene's head turns and walking are heard at once), and the audio goes from the Worker straight to the AudioWorklet over a MessagePort; otherwise each ~15 s fragment is rendered in batches that are scheduled as they arrive. A seek restarts the renderer 64 syncframes before the target (earlier frames of the fragment are skipped without decoding). Seeking jumps to the matching source fragment.
+5. **Playback**: decrypted fragments feed MSE when the original codec is supported. If ALAC is unavailable but FLAC-in-MP4 is, the on-demand `flac.wasm` losslessly converts ALAC packets to FLAC frames and remuxes them into small fMP4 fragments. EC-3 uses MSE when supported, otherwise the on-demand `ec3.wasm` decoder plays 5.1/7.1 PCM through Web Audio (no Atmos object rendering). Stereo AAC and ALAC feed Scotty. Dolby Atmos feeds the native E-AC-3/JOC decoder and object renderer to produce 7.1.4. Both paths use the Apple headphone impulse responses, early reflections, late reverb, loudness normalizer and limiter. The worker loads `joc/spatial.wasm` and feeds AudioWorklet with a short lookahead for pose changes. Seeking rebuilds the DSP state with preroll.
 6. **Download**: 4 lanes fetch and decrypt concurrently and write each result at its original offset into an OPFS temporary file, which is then converted to a progressive MP4 like the reference downloader's `DefragmentMP4` (`M4A ` ftyp, `moov` before the media data) and handed to the browser to save. Without OPFS it falls back to in-memory Blobs.
 
 `hook.wasm` repairs identifiable ALAC end-tag damage after decryption (for example, song `1691044818`). The init segment's track and sample description identify complete uncompressed mono/stereo packets; a missing or damaged 3-bit `TYPE_END` is restored to `111` so decoders no longer drop the frame. The last 4 bytes of such packets were already overwritten when Apple packaged them ([AppleMusicDecrypt#136](https://github.com/WorldObservationLog/AppleMusicDecrypt/issues/136)): the original last sample is not in the file, and the repair cannot restore it. Sample lengths and Range offsets stay unchanged. Settings can turn the repair off: the overwritten samples are lost either way, and turning it off only keeps saved files byte-for-byte as Apple serves them (FFmpeg and others then drop the frames without an END tag). "Check ALAC" lists the affected frames. Compressed packets, truncated PCM and packets without room for the tag are left untouched; FLAC transcoding keeps its fallback that can append a missing tag byte.
@@ -72,7 +72,7 @@ Paths under `web/` are served at `/assets/<same path>`, so a URL in the browser'
 | ALAC end-tag repair and ALAC check | `alac-check.mjs`, `views/alac-check-dialog.mjs`, `flac/` | `crates/am-alac`, `crates/am-flac-wasm` (`analysis.rs`) |
 | Album region check | `views/region-check-dialog.mjs` (opened from `views/album.mjs`) | only `/amp/v1/catalog` (`src/amp.rs`, `serverless/core.mjs`) |
 | ALAC-to-FLAC and EC-3 PCM fallbacks | `flac/`, `ec3/`, engines in `player/player.js` | `crates/am-flac-wasm` |
-| Dolby Atmos object rendering (JOC) | `joc/` (worker, worklet, scene, Galaxy Buds head tracking `galaxy-buds.mjs`, HRTF), `JocEngine` / `JocLiveEngine` in `player/player.js` | `crates/joc-core`, `crates/joc-wasm` |
+| Headphone spatial audio | `joc/decode-worker.js`, `joc/scene.mjs`, `joc/galaxy-buds.mjs`, `JocLiveEngine` | `vendor/apple-spatial` |
 | AutoMix and crossfades | `player/automix.js` (planning), `Mixer` / `Voice` in `player/player.js` | — |
 | Music videos | `mv/` (playlists, engine, captions), `views/mv.mjs`, `media/` | `src/handlers.rs` (`/parse/mv*`, `/mv/*`), `crates/am-media` (PlayReady, CENC/CBCS, mux, defrag, captions) |
 | For You (Home) | `views/browse.mjs` (`for-you` page, `renderReco`, `posterCard`), `station.mjs` (`recommendations`), entry brick `views/categories.mjs` (`forYouBrick`) | `src/amp.rs` (`station_recommendation*`), `serverless/core.mjs` |
@@ -126,7 +126,7 @@ web/                   Browser app: embedded into the binary, served at /assets/
                        (MVs, stations, AAC-LC songs, song downloads)
   flac/                ALAC-to-FLAC transcoding worker, flac.wasm, the FLAC init segment
   ec3/                 EC-3 PCM fallback: decode worker, runtime and ec3.wasm (@mediabunny/ac3, see SOURCE.md)
-  joc/                 Dolby Atmos objects (JOC): decode worker, joc.wasm, AudioWorklet output, spatial scene, hrtf/ (SADIE II)
+  joc/                 Apple spatial DSP, WASM, decode worker, AudioWorklet, scene and Galaxy Buds
   mv/                  MV playlists and track choice (hls.mjs), playback and download (engine.mjs), CEA-608 captions,
                        station HLS (radio.mjs), styles
   download/            Batch downloads: manager (downloads.mjs), download center (center.mjs), iTunes tags, ZIP, file names,
@@ -145,8 +145,6 @@ crates/
   am-media/            Browser media core: PlayReady, Widevine, CENC/CBCS, caption repair, MP4 muxing and defrag
   am-media-wasm/       Browser C ABI of am-media (-> web/media/media.wasm)
   temari/              Vendored Temari FairPlay decryption
-  joc-core/            E-AC-3 JOC object reconstruction, Speaker 2.0 and binaural rendering (from am-hook-joc)
-  joc-wasm/            Browser C ABI of joc-core (-> web/joc/joc.wasm)
 serverless/            Serverless backend: core.mjs (counterpart of amp.rs and handlers.rs), cloudflare.mjs (Worker entry)
 api/handler.mjs        Vercel Edge Function entry (the directory name is fixed by Vercel)
 vendor/                Third-party sources of generated web files: alac (ALAC decoder), amll (lyrics player bundle), cea608 (hls.js parser)

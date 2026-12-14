@@ -14,11 +14,11 @@ cargo build --release
 
 | 产物（`web/` 下） | 源码 | 重新生成 |
 |---|---|---|
-| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm` 与 `joc.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；temari、AES 与 joc-core 是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
+| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm` 与 `media.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；temari 和 AES 是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <typescript 包路径>` |
 | `lyrics/amll-core.mjs`、`lyrics/amll.css` | `@applemusic-like-lyrics/core`，见 [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules 路径>` |
 | `ec3/ec3.wasm`、`ec3/runtime.mjs` | `@mediabunny/ac3` 1.59.1 | `node scripts/extract-ec3.mjs`，见 [ec3/SOURCE.md](../web/ec3/SOURCE.md) |
-| `joc/hrtf/*.jochrtf` | SADIE II 的 SOFA 文件，由 am-hook-joc 编译 | 本仓库不重新生成，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
+| `joc/spatial.mjs`, `joc/spatial.wasm` | `vendor/apple-spatial` | Emscripten 4.0.23，运行 `python scripts/build-apple-spatial.py`。内嵌 General、Movie 资源与 Scotty 表。`audio/emdf/sha256.cpp` 使用 Brad Conte 的公有领域 SHA-256 实现替代 Windows BCrypt 后端 |
 
 serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）只需要 Node，按同一张资源表生成 `dist/`。
 
@@ -43,7 +43,7 @@ serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）�
 
 `tests/run.mjs` 把 Playwright 包路径传给每个浏览器测试：`$PLAYWRIGHT`，否则存在时用 `target/pw/node_modules/playwright-core`，再否则用 `node_modules` 里的 `playwright`。在线测试的服务地址取自 `AM_HOOK_URL`（默认 `http://127.0.0.1:8888`）。过滤条件保留文件名包含它的测试，例如 `node tests/run.mjs ui library`。每个脚本也可以直接运行：`node tests/ui/library_ui.cjs <playwright>`。
 
-Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license 解密、CENC/CBCS（含长度不变的原地解密）、字幕修复、defrag）、URL 解析、m3u8 解析、MP4 box 修补（含 wasm 原地解密路径与并行路径结果一致）、资源表、缓存去重和 MV 接口。`crates/joc-core` 用真实全景声元数据制作的样本逐位比对 am-hook-joc 的参考摘要（Speaker 2.0、双耳、reset、每组 HRTF）。离线集成测试还检查 Apple CDN 地址不会被代理。
+Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license 解密、CENC/CBCS（含长度不变的原地解密）、字幕修复、defrag）、URL 解析、m3u8 解析、MP4 box 修补（含 wasm 原地解密路径与并行路径结果一致）、资源表、缓存去重和 MV 接口。离线集成测试还检查 Apple CDN 地址不会被代理。
 
 <details>
 <summary><b>tests/unit：离线，仅需 Node</b></summary>
@@ -52,7 +52,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 |---|---|
 | `serverless.mjs` | serverless 后端（Vercel 与 Cloudflare 入口）与 `dist/` 的生成 |
 | `alac_check.mjs` | ALAC 检测：原样帧末尾的判定（含 issue #136 中的实例）、moof / init 解析、多 DRM 清单中的预取密钥、频宽结论 |
-| `joc_wasm.mjs` | `web/joc/joc.wasm` 与 `crates/joc-core` 相同的参考摘要、20 组 HRTF、无效 HRTF，以及两种模式的实时倍率 |
+| `apple_spatial.mjs` | 耳机 DSP 与原生 APO 的脉冲响应比对，含头部旋转 |
 | `automix.cjs` | 按 Apple 音频分析规划 AutoMix：响度曲线、拍点与人声 → 重叠区间、增益与变速 |
 | `agent_duet.mjs` | TTML 歌词的对唱侧（`duetSides`，与 AMLL 逐行一致） |
 | `download_core.mjs` | ZIP / ZIP64、iTunes 标签、文件名模板与专辑名后缀、音质选择 |
