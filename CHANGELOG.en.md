@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## v0.7.7 (2026-12-15)
+
+### Changed
+- ⚡ Pure-Rust FFmpeg-free E-AC-3 decoder & PR #18 JOC reconstruction pipeline, completely removing `ec3.wasm` (`@mediabunny/ac3` / FFmpeg) and `ec3/runtime.mjs`:
+  - Ported PR #18's (thanks @Yakov5776) FFmpeg-free E-AC-3 decoder (paired 5.1/7.1 substreams, CRC, AHT, coupling/ECPL/rematrix/SPX, decorrelation, IMDCT and concealment), protected EMDF HMAC-SHA256 verification, and 64-band QMF JOC 16-object reconstructor + recovery state machine into pure Rust (`crates/joc-core/src/{eac3_dec,joc_dec,emdf_v2.rs}`)
+  - Unified both `web/joc/decode-worker.js` and `web/ec3/decode-worker.js` onto the single pure-Rust `web/joc/joc.wasm` (handling Atmos object rendering as well as standalone 5.1/7.1 PCM fallback at ~97x real-time)
+  - Verified end-to-end on 60 s of real Dolby Atmos audio against PR #18's `spatial.wasm`: exact matching frame count at `lag = 0`, **136.61 dB SNR** (Apple General) and **146.45 dB SNR** (rotated Apple Movie)
+- ⚡ Removed the legacy SADIE II binaural engine (`sofa_binaural`, `jochrtf`, 1 MB `tables_kernels` and the 20 `.jochrtf` files) and converted all 20 SADIE II subjects (`D1`, `D2`, `H3`–`H20`) into standard Dolby Rosella `.personalized_headphone` presets (thanks @TheM14):
+  - All 20 head models now run on Dolby's `Studio2F` room model with `Near / Mid / Far` distance profiles, per-ear diffuse-field equalization, Rosella duplex-theory pure-real magnitudes at `≥ 2.8 kHz` with smoothed low-band diffraction IPD, and zero-centered per-subject ITD fits
+  - Streamlined Settings, the quality panel and the 3D Spatial Scene to **Speaker 2.0 / Dolby Rosella (built-in Studio2F + 20 SADIE II head models + custom `.personalized_headphone` import) / Apple Spatial**; existing `binaural` + `dataset` preferences automatically migrate to Dolby Rosella with the matching head model
+  - Shrunk the single `web/joc/joc.wasm` (`wasm-opt -O3`) down to **703 KiB** (`719,777 B`, **−802 KiB / −52.7%** vs v0.7.6's combined WASM/JS), plus another **−677 KiB** across the 20 head models (`1.77 MiB` → `1.12 MiB`)
+
 ## v0.7.6 (2026-12-14)
 
 ### Changed

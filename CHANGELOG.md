@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.7.7 (2026-12-15)
+
+### 变更
+- ⚡ 无 FFmpeg 纯 Rust E-AC-3 解码与 PR #18 JOC 对象重建管线完整落地，彻底移除 `ec3.wasm`（`@mediabunny/ac3` / FFmpeg）与 `ec3/runtime.mjs`：
+  - 将 PR #18（感谢 @Yakov5776）的无 FFmpeg E-AC-3 解码器（5.1 独立 + 7.1 依赖配对子流、CRC、AHT、Coupling/ECPL/Rematrix/SPX、去相关、IMDCT 与误码隐藏）、受保护 EMDF HMAC-SHA256 校验与 JOC 64 带 QMF 16 对象重建及元数据丢失恢复状态机完整移植为纯 Rust（`crates/joc-core/src/{eac3_dec,joc_dec,emdf_v2.rs}`）
+  - 统一 `web/joc/decode-worker.js` 与 `web/ec3/decode-worker.js` 共用单一纯 Rust `web/joc/joc.wasm`（同时承担 Atmos 对象解码渲染与纯 5.1/7.1 PCM 回退，独立 `ec3_decode` 实测可达 97x 实时）
+  - 60 秒真实 Dolby Atmos 端到端比对 PR #18 `spatial.wasm`：输出帧数在 `lag = 0` 下完全一致，Apple General **SNR 136.61 dB**、Apple Movie 头部旋转 **SNR 146.45 dB**
+- ⚡ 移除旧 SADIE II 双耳引擎（`sofa_binaural`、`jochrtf`、1 MB `tables_kernels` 及 20 个 `.jochrtf`），将全部 20 套 SADIE II 受试者头模（`D1`、`D2`、`H3`–`H20`）转换为标准 Dolby Rosella `.personalized_headphone` 预设（感谢 @TheM14）：
+  - 全部 20 套头模统一接入 Dolby 官方 `Studio2F` 房间模型与 `Near / Mid / Far` 距离档位，左右耳分别做球面扩散场均衡并遵循 Rosella 双工模型（`≥ 2.8 kHz` 纯实数幅度消除高频复球谐相位混叠，`< 2.5 kHz` 保留平滑低频绕射 IPD，按受试者实测 ITD 拟合且正前方严格居中）
+  - 设置中心、音质详情与 3D 空间声场精简为 **Speaker 2.0 / Dolby Rosella（内置 Studio2F + 20 套 SADIE II + 自定义 `.personalized_headphone` 导入）/ Apple 空间音频**；旧版本保存在本地的 `binaural` 与所选头模自动平滑迁移到 Dolby Rosella 对应头模
+  - 单一 `web/joc/joc.wasm`（`wasm-opt -O3`）瘦身至 **703 KiB**（`719,777 B`，较 v0.7.6 的 `joc.wasm + ec3.wasm + runtime.mjs` 减少 **802 KiB / −52.7%**），20 套头模资产由 1.77 MiB 减至 1.12 MiB（再减 **677 KiB**）
+
 ## v0.7.6 (2026-12-14)
 
 ### 变更
