@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.7.5 (2026-12-14)
+
+### 新功能
+- ✨ 杜比全景声三引擎耳机空间渲染（仅作用于 E-AC-3 Dolby Atmos 曲目，不影响 ALAC 与立体声 AAC；保留 Speaker 2.0 与原有 20 套 SADIE II HRTF）：
+  - **Dolby Rosella 直接对象双耳渲染**（基于 [JustOneCacophony](https://github.com/TheM14/JustOneCacophony)，感谢 @TheM14）：纯 Rust 移植进 `crates/joc-core` / `joc.wasm`（仅增约 24 KB，WASM 实时倍率约 21x、滤波器组延迟 448 样本），直接逐 slot 运行递归 Studio2F 房间模型与 8-slot 平滑淡入淡出，支持 `Near / Mid / Far` 距离档位与完整 3D 交互控制（转头、漫步、聚焦、高度、15 对象独奏 / 静音、Galaxy Buds 头部跟踪）；内置默认 Studio2F 调校，并支持在「设置 → 播放 → 空间音频」本地导入个人 `.personalized_headphone`（JSON，导入前经 Rust 解析器校验魔数与校验和）
+  - **Apple 空间音频（仅 Atmos）**（基于 [#18](https://github.com/itouakirai/am-hook/pull/18)，感谢 @Yakov5776）：集成原生 E-AC-3/JOC 7.1.4 + Apple 耳机脉冲响应 / 房间混响 / 动态处理管线（`spatial.wasm`，按需加载，不接管立体声上混），支持 `General / Movie` 预设与直达声+低频 / 早期反射 / 后期混响三层开关
+  - **实时 A/B 对比切换**：3D 空间声场顶栏与全屏音质详情面板均新增 `SADIE / Rosella / Apple` 及对应 HRTF / 距离档位 / 预设的快捷切换，听同一首 Atmos 曲目时无需中断即可盲听对比三套渲染效果
+- ✨ 主地区默认按浏览器语言自动匹配（[#17](https://github.com/itouakirai/am-hook/pull/17)，感谢 @Yakov5776）：尚未手动选择主地区时，优先选用浏览器首选语言（`navigator.languages`）中与 wrapper-lite 可用地区匹配的地区
+
 ## v0.7.4 (2026-12-13)
 
 ### 新功能

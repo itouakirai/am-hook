@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v0.7.5 (2026-12-14)
+
+### New
+- ✨ Three Dolby Atmos headphone spatial audio engines (applies to E-AC-3 Dolby Atmos tracks only; ALAC and stereo AAC remain untouched; Speaker 2.0 and all 20 SADIE II HRTFs are preserved):
+  - **Dolby Rosella direct-object binaural renderer** (ported from [JustOneCacophony](https://github.com/TheM14/JustOneCacophony), thanks @TheM14): pure-Rust port in `crates/joc-core` / `joc.wasm` (+~24 KB, ~21x real-time in WASM, 448-sample filterbank latency) running the recursive Studio2F room model directly slot-by-slot with 8-slot crossfading, `Near / Mid / Far` distance profiles and full 3D interactive controls (head rotation, walking, Focus, elevation scaling, 15-object solo/mute, Galaxy Buds head tracking). Bundles the built-in Studio2F tuning and lets you import your own `.personalized_headphone` JSON locally under Settings → Playback → Spatial audio (validated by the Rust parser for magic and checksum)
+  - **Apple Spatial Audio (Atmos only)** (from [#18](https://github.com/itouakirai/am-hook/pull/18), thanks @Yakov5776): native E-AC-3/JOC 7.1.4 + Apple headphone IR, room reverb and dynamics pipeline (`spatial.wasm`, loaded on demand, no stereo upmixing), with `General / Movie` presets and Direct+Bass / Early reflections / Late reverb layer toggles
+  - **Live 3-engine A/B switcher**: added a live `SADIE / Rosella / Apple` engine and preset/HRTF switcher to both the 3D Spatial Scene header and the full-screen quality panel so you can compare all three engines seamlessly on the same Atmos track
+- ✨ Auto-select the initial primary storefront from the browser's locale ([#17](https://github.com/itouakirai/am-hook/pull/17), thanks @Yakov5776): when no storefront has been manually chosen yet, picks the first region from `navigator.languages` that matches the available wrapper-lite regions
+
 ## v0.7.4 (2026-12-13)
 
 ### New
