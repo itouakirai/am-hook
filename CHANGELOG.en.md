@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## v0.7.6 (2026-12-14)
+
+### Changed
+- ⚡ Pure-Rust port of the Apple Spatial Audio (Atmos) renderer and compact per-preset IR packs: ported PR #18's C++ Atmos headphone pipeline (OAM parser, Point/Size panner, ISF decoder, OAR 7.1.4 with lookahead limiter, partitioned FFT headphone convolver with HRIR/BRIR/reverb and head tracking, and 48 kHz loudness normalizer + true-peak limiter) into `crates/joc-core/src/apple/` inside `web/joc/joc.wasm` (verified sample-for-sample against the C++ reference at > 137 dB SNR), reusing `ec3.wasm` + `joc-core`'s 64-band QMF object reconstruction and removing the 4.08 MB Emscripten `spatial.wasm` / `spatial.mjs`
+  - Externalized Apple headphone IR and preset data into lossless per-preset binary packs (`web/joc/apple/general.appleir` 828.6 KiB and `movie.appleir` 801.2 KiB, with exact L/R mirror HRIR deduplication, u16 triangulation, deflate-9 and SHA-256 verification, fetched on demand), shrinking embedded JOC assets by **2.19 MiB (−47.1%)** and reducing cold Apple General Brotli transfer size by **28.7%** (or **−57.3%** — 828.6 KiB only — when switching from another JOC engine)
+  - Unified `web/joc/decode-worker.js` so Speaker 2.0, SADIE II, Dolby Rosella and Apple Spatial all share one `ec3.wasm` + `joc.wasm` pipeline and output timeline
+
+### Fixes
+- 🐛 Settings Center (mobile): stop the horizontal TOC scroll spy on Playback and Downloads tabs from calling `scrollIntoView` and pulling the whole page back to the top while scrolling; scroll only the horizontal TOC container when the active section changes, with a mobile scroll regression test
+- 🐛 Rust 1.100 clippy error in `joc-core`'s Rosella unit test
+
 ## v0.7.5 (2026-12-14)
 
 ### New

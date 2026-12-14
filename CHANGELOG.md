@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.7.6 (2026-12-14)
+
+### 变更
+- ⚡ Apple 空间音频（Atmos）渲染器纯 Rust 移植与预设包外置瘦身：将 PR #18 的 C++ 渲染管线（OAM 解析、Point/Size Panner、ISF、OAR 7.1.4 + 前瞻限幅、分块 FFT 耳机卷积与头部跟踪、48 kHz 响度归一化与真峰值限幅）完整移植到 `crates/joc-core/src/apple/` 并并入 `web/joc/joc.wasm`（与原版 C++ 逐样本比对 SNR > 137 dB），复用 `ec3.wasm` + `joc-core` 的 JOC 64 带 QMF 重建并移除 4.08 MB 的 Emscripten `spatial.wasm` / `spatial.mjs`
+  - Apple 耳机脉冲响应与预设资产按 `General` / `Movie` 无损分拆为紧凑二进制包（`web/joc/apple/general.appleir` 828.6 KiB、`movie.appleir` 801.2 KiB，含逐位对称 L/R 镜像 HRIR 去重、u16 三角网格、deflate-9 与 SHA-256 校验，按需加载），二进制与仓库 JOC 相关资产总占用减少 **2.19 MiB（−47.1%）**，首次加载 Apple 通用预设传输量减少 **28.7%**（从其他 JOC 引擎切换时仅需 828.6 KiB，减少 **57.3%**）
+  - 统一 `web/joc/decode-worker.js`：Speaker 2.0、SADIE II、Dolby Rosella 与 Apple 空间音频四种模式共用同一条 `ec3.wasm` + `joc.wasm` 路径与一致的输出时间轴
+
+### 修复
+- 🐛 设置中心（移动端）：修复「播放」与「下载」标签页向下滚动时，顶部横向章节索引的滚动联动调用 `scrollIntoView` 把整页拉回顶部的问题，改为仅在当前章节变化时横向滚动目录条并补充移动端回归测试
+- 🐛 新版 Rust（1.100）在 `joc-core` Rosella 测试中的 clippy 报错
+
 ## v0.7.5 (2026-12-14)
 
 ### 新功能
