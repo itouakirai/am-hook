@@ -4,7 +4,7 @@
  * 播放方式按优先级：
  *   1. MSE：浏览器直接从 Apple CDN 获取 media m3u8 与分段，在 Worker 中用 wasm 解密（decrypt.js）
  *      后逐段喂给 SourceBuffer。只缓冲当前位置之后 ~45s，拖动时直接定位到对应 segment。
- *   2. EC-3 回退：原生 MSE 不可用时，按需加载 ec3.wasm，解码为 5.1/7.1 PCM。
+ *   2. EC-3 回退：原生 MSE 不可用时，按需加载内置纯 Rust E-AC-3 解码器（joc.wasm），解码为 5.1/7.1 PCM。
  *   3. ALAC 回退：浏览器不支持 ALAC 时转为 FLAC-in-MP4 后交给 MSE。
  */
 (function (global) {
@@ -572,7 +572,7 @@
     }
   }
 
-  /** 空闲的 JOC Worker：换曲时复用，ec3.wasm、joc.wasm 与 HRTF 不必重新加载；空闲 30 秒后终止 */
+  /** 空闲的 JOC Worker：换曲时复用，joc.wasm 与 HRTF / IR 预设包不必重新加载；空闲 30 秒后终止 */
   const idleJocWorkers = [];
 
   /** joc/decode-worker.js 的主线程一侧：每个请求一个 id，按 id 回复 */

@@ -3,7 +3,7 @@
 #   crates/am-wasm -> web/decrypt/hook.wasm（歌曲解密）
 #   crates/am-flac-wasm -> web/flac/flac.wasm（ALAC 转 FLAC）
 #   crates/am-media-wasm -> web/media/media.wasm（MV 的 PlayReady / CENC / 合并，歌曲与 MV 的 defrag，AAC-LC 歌曲的 Widevine）
-#   crates/joc-wasm -> web/joc/joc.wasm（E-AC-3 JOC 对象渲染：Speaker 2.0 / SADIE II 双耳 / Dolby Rosella / Apple 空间音频）
+#   crates/joc-wasm -> web/joc/joc.wasm（纯 Rust 无 FFmpeg E-AC-3 解码 + JOC 对象重建 + Speaker 2.0 / SADIE II / Dolby Rosella / Apple 空间音频）
 # 修改 crates/ 下任一相关 crate 后需重新运行并提交产物。
 # 需要：rustup target add wasm32-unknown-unknown，以及 wasm-opt（binaryen）。WASM_OPT 可指定 wasm-opt 命令，
 # 例如 WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"；没有 wasm-opt 时产物明显更大，不要提交。
@@ -26,7 +26,7 @@ if $WASM_OPT --version >/dev/null 2>&1; then
   $WASM_OPT -Oz --enable-bulk-memory web/decrypt/hook.wasm -o web/decrypt/hook.wasm
   $WASM_OPT -O3 --enable-bulk-memory web/flac/flac.wasm -o web/flac/flac.wasm
   $WASM_OPT -Oz --enable-bulk-memory web/media/media.wasm -o web/media/media.wasm
-  $WASM_OPT -Oz --enable-bulk-memory web/joc/joc.wasm -o web/joc/joc.wasm
+  $WASM_OPT -O3 --enable-bulk-memory web/joc/joc.wasm -o web/joc/joc.wasm
 else
   echo "warning: wasm-opt not found (set WASM_OPT); the outputs are not optimized" >&2
 fi

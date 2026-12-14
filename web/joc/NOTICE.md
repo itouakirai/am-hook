@@ -1,27 +1,31 @@
-# JOC renderer provenance
+# JOC & E-AC-3 decoder provenance
 
-`joc.wasm` and `decode-worker.js` (this directory) render E-AC-3 JOC (Dolby Atmos) objects
-to stereo in the browser. They come from
-[am-hook-joc](https://github.com/TheM14/am-hook-joc) by TheM14, integrated into
-this repository:
+`joc.wasm` and `decode-worker.js` (this directory) — together with
+`../ec3/decode-worker.js` for plain 5.1/7.1 PCM fallback — decode E-AC-3
+(Dolby Digital Plus), reconstruct Dolby Atmos JOC objects, and render stereo
+headphone/speaker output in pure Rust with **no FFmpeg dependency**:
 
-- `crates/joc-core` (JOC / EMDF / OAMD parsing, object reconstruction, Speaker
-  2.0, SADIE II binaural, Dolby Rosella `.personalized_headphone` direct-object
-  binaural rendering, and the pure-Rust Apple Spatial Audio Atmos headphone
-  renderer under `crates/joc-core/src/apple/`) and `crates/joc-wasm` (the C ABI
-  the worker calls). The core JOC / SADIE II / Rosella code is a port of the
-  JustOneCacophony reference implementation and is available under AGPL-3.0-only
-  or MIT; the MIT text is in `crates/joc-core/LICENSE`. `joc.wasm` is built by
-  `scripts/build-wasm.sh`.
-- The worker reuses this repository's EC-3 decoder (`web/ec3/ec3.wasm`, see
-  [`../ec3/SOURCE.md`](../ec3/SOURCE.md)) for the core channels across all four
-  modes.
+- **Pure-Rust E-AC-3 decoder, protected EMDF verification, JOC 64-band QMF
+  object reconstructor, and Apple Spatial Audio Atmos pipeline**
+  (`crates/joc-core/src/eac3_dec/`, `emdf_v2.rs`, `joc_dec/`, and `apple/`):
+  ported from PR #18 (`vendor/apple-spatial/` by Yakov5776), replacing the
+  previous FFmpeg-based `@mediabunny/ac3` (`ec3.wasm`) and legacy JOC
+  reconstructor. The single WASM binary handles 5.1 independent and 7.1 paired
+  dependent substreams, CRC checking, HMAC-SHA256 EMDF protection, deferred
+  DRC/dialnorm gain history, JOC metadata-loss recovery, and standalone E-AC-3
+  PCM decoding (`ec3_*` exports).
+- **Speaker 2.0, SADIE II binaural, and Dolby Rosella renderers**
+  (`crates/joc-core/src/speaker.rs`, `binaural.rs`, `sofa_binaural.rs`,
+  `rosella*.rs`, `oamd.rs`, `timeline.rs`): from
+  [am-hook-joc](https://github.com/TheM14/am-hook-joc) /
+  [JustOneCacophony](https://github.com/TheM14/JustOneCacophony) by TheM14,
+  available under AGPL-3.0-only or MIT (`crates/joc-core/LICENSE`).
+- `crates/joc-wasm` exposes the unified C ABI built by `scripts/build-wasm.sh`.
 
 `crates/joc-core/tests/fixture.rs`, `tests/unit/joc_wasm.mjs`, and
-`tests/unit/apple_spatial.mjs` check the native and wasm builds against the
-reference digests from am-hook-joc and verify the Apple Spatial renderer on a
-fixture that keeps only the real EMDF metadata of an Atmos stream (the audio
-payload is zeroed and a synthetic tone bed is supplied by the tests).
+`tests/unit/apple_spatial.mjs` verify the native and wasm builds against the
+reference digests on the committed Atmos metadata fixture (with zeroed audio
+payload and a synthetic tone bed) as well as standalone E-AC-3 error handling.
 
 ## Apple Spatial preset packs
 

@@ -1,13 +1,12 @@
-//! C ABI for the browser build.  `web/joc/decode-worker.js` is the only caller.
+//! 浏览器端 C ABI（`web/joc/decode-worker.js` 与 `web/ec3/decode-worker.js` 共用 `web/joc/joc.wasm`）。
 //!
-//! Buffers cross the boundary by pointer: `joc_alloc` reserves memory, the caller
-//! writes into it, and `joc_free` releases it.  A stream is an opaque pointer; the
-//! error of the most recent failing call is exposed through
-//! `joc_error_ptr` / `joc_error_len`.
+//! 缓冲区通过指针跨边界传递：`joc_alloc` 分配内存，调用方写入，`joc_free` 释放；
+//! 最近一次失败调用的错误信息通过 `joc_error_ptr` / `joc_error_len` 读取。
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
 
+use joc_core::eac3_dec::StandaloneEc3Decoder;
 use joc_core::sofa_binaural::head_rotation;
 use joc_core::stream::{BinauralProfile, Mode, Stream, StreamConfig, StreamInfo};
 
@@ -123,6 +122,23 @@ pub unsafe extern "C" fn joc_reset(stream: *mut Stream) -> i32 {
             0
         }
         None => report("null stream"),
+    }
+}
+
+/// 直接送入一个完整的 E-AC-3 访问单元（1 个独立 syncframe 或独立 + 依赖-0 syncframe），
+/// 在 WASM 内完成无 FFmpeg E-AC-3 解码、受保护 EMDF 校验、JOC 对象重建与目标渲染。
+///
+/// # Safety
+/// `stream` must come from `joc_open`; `data` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn joc_push_packet(stream: *mut Stream, data: *const u8, len: usize) -> i32 {
+    let Some(stream) = stream.as_mut() else {
+        return report("null stream");
+    };
+    let bytes = std::slice::from_raw_parts(data, len);
+    match stream.push_packet(bytes) {
+        Ok(()) => 0,
+        Err(error) => report(error),
     }
 }
 
@@ -384,4 +400,77 @@ pub unsafe extern "C" fn joc_status(stream: *mut Stream, out: *mut JocStatus) ->
     status.tail_capacity = stream.tail_capacity();
     *out = status;
     0
+}
+
+// ---------------------------------------------------------------------------
+// 独立纯 Rust E-AC-3 -> 平面浮点 PCM 解码导出（供 web/ec3/decode-worker.js 替代 ec3.wasm）
+// ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn ec3_open() -> *mut StandaloneEc3Decoder {
+    Box::into_raw(Box::new(StandaloneEc3Decoder::new()))
+}
+
+/// # Safety
+/// `dec` must come from `ec3_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_close(dec: *mut StandaloneEc3Decoder) {
+    if !dec.is_null() {
+        drop(Box::from_raw(dec));
+    }
+}
+
+/// # Safety
+/// `dec` must come from `ec3_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_flush(dec: *mut StandaloneEc3Decoder) {
+    if let Some(dec) = dec.as_mut() {
+        dec.flush();
+    }
+}
+
+/// 解码单个 MP4 E-AC-3 样本（成功返回 0，失败返回 -1 且通过 `joc_error_ptr`/`joc_error_len` 取原因）。
+///
+/// # Safety
+/// `dec` must come from `ec3_open`; `data` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_decode(dec: *mut StandaloneEc3Decoder, data: *const u8, len: usize) -> i32 {
+    let Some(dec) = dec.as_mut() else {
+        return report("null ec3 decoder");
+    };
+    let bytes = std::slice::from_raw_parts(data, len);
+    match dec.decode_packet(bytes) {
+        Ok(_) => 0,
+        Err(error) => report(error),
+    }
+}
+
+/// # Safety
+/// `dec` must come from `ec3_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_channels(dec: *const StandaloneEc3Decoder) -> u32 {
+    dec.as_ref().map_or(0, |d| d.last_frame().channels as u32)
+}
+
+/// # Safety
+/// `dec` must come from `ec3_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_rate(dec: *const StandaloneEc3Decoder) -> u32 {
+    dec.as_ref().map_or(0, |d| d.last_frame().sample_rate)
+}
+
+/// # Safety
+/// `dec` must come from `ec3_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_samples(dec: *const StandaloneEc3Decoder) -> u32 {
+    dec.as_ref().map_or(0, |d| d.last_frame().samples as u32)
+}
+
+/// 返回最近一次解码帧的平面浮点 PCM 指针（布局 `[channels][samples]`）。
+///
+/// # Safety
+/// `dec` must come from `ec3_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ec3_pcm_ptr(dec: *const StandaloneEc3Decoder) -> *const f32 {
+    dec.as_ref().map_or(std::ptr::null(), |d| d.last_frame().planar.as_ptr())
 }

@@ -1,9 +1,11 @@
-/* E-AC-3 fMP4 packets -> planar float PCM. The decoder is loaded only for EC-3 playback. */
+/* E-AC-3 fMP4 分段 -> 平面浮点 PCM（复用纯 Rust 无 FFmpeg 的 joc.wasm 内置 E-AC-3 解码器）。 */
 'use strict';
 
-let modulePromise;
-let decoder;
+let wasmPromise = null;
+let wasm = null;
 let ctx = 0;
+let scratchPtr = 0;
+let scratchCapacity = 0;
 
 function boxes(bytes, start = 0, end = bytes.length) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -65,40 +67,48 @@ function samplesFromFragment(bytes) {
   return out;
 }
 
+function streamable(res) {
+  const type = res.headers && res.headers.get && res.headers.get('content-type');
+  return typeof WebAssembly.instantiateStreaming === 'function' && /^application\/wasm\b/.test(type || '');
+}
+
 async function ensureDecoder() {
-  if (!modulePromise) modulePromise = Promise.all([
-    import('/assets/ec3/runtime.mjs'),
-    fetch('/assets/ec3/ec3.wasm').then((response) => {
+  if (!wasmPromise) {
+    wasmPromise = fetch('/assets/joc/joc.wasm').then(async (response) => {
       if (!response.ok) throw new Error(`EC-3 WASM HTTP ${response.status}`);
-      return response.arrayBuffer();
-    }),
-  ]).then(([runtime, wasmBinary]) => runtime.default({ wasmBinary: new Uint8Array(wasmBinary) }));
-  const module = await modulePromise;
-  if (!decoder) {
-    const wrap = (name, args) => module.cwrap(name, 'number', args);
-    decoder = {
-      module,
-      open: wrap('init_decoder', ['number']),
-      packet: wrap('configure_decode_packet', ['number', 'number']),
-      decode: wrap('decode_packet', ['number', 'bigint']),
-      format: wrap('get_decoded_format', ['number']),
-      plane: wrap('get_decoded_plane_ptr', ['number', 'number']),
-      channels: wrap('get_decoded_channels', ['number']),
-      rate: wrap('get_decoded_sample_rate', ['number']),
-      count: wrap('get_decoded_sample_count', ['number']),
-      flush: wrap('flush_decoder', ['number']),
-      close: wrap('close_decoder', ['number']),
-    };
+      const { instance } = streamable(response)
+        ? await WebAssembly.instantiateStreaming(response, {})
+        : await WebAssembly.instantiate(await response.arrayBuffer(), {});
+      return instance.exports;
+    });
+    wasmPromise.catch(() => { wasmPromise = null; });
   }
-  return decoder;
+  wasm = await wasmPromise;
+  if (!ctx) {
+    ctx = wasm.ec3_open();
+    if (!ctx) throw new Error('Cannot open EC-3 decoder');
+  }
+  return wasm;
+}
+
+function wasmError() {
+  const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.joc_error_ptr(), wasm.joc_error_len()));
+  return text || 'EC-3 decode failed';
+}
+
+function scratch(length) {
+  if (length > scratchCapacity) {
+    if (scratchPtr) wasm.joc_free(scratchPtr, scratchCapacity);
+    scratchPtr = 0;
+    scratchCapacity = Math.max(length, 8192);
+    scratchPtr = wasm.joc_alloc(scratchCapacity);
+    if (!scratchPtr) throw new Error('EC-3 packet allocation failed');
+  }
+  return scratchPtr;
 }
 
 async function decodeFragment(buffer) {
-  const d = await ensureDecoder();
-  if (!ctx) {
-    ctx = d.open(1); // 1 = E-AC-3, not AC-3.
-    if (!ctx) throw new Error('Cannot open EC-3 decoder');
-  }
+  const w = await ensureDecoder();
   const chunks = [];
   let chunk = null;
   let capacity = 0;
@@ -112,29 +122,28 @@ async function decodeFragment(buffer) {
     filled = 0;
   };
   for (const packet of samplesFromFragment(new Uint8Array(buffer))) {
-    const ptr = d.packet(ctx, packet.length);
-    if (!ptr) throw new Error('EC-3 packet allocation failed');
-    d.module.HEAPU8.set(packet, ptr);
-    const result = d.decode(ctx, 0n);
-    if (result < 0) throw new Error(`EC-3 decode failed (${result})`);
-    if (d.format(ctx) !== 8) throw new Error('EC-3 decoder returned non-planar float PCM');
-    const n = d.count(ctx);
-    const ch = d.channels(ctx);
-    const hz = d.rate(ctx);
-    if (!(ch === 6 || ch === 8) || hz < 8000 || hz > 192000 || n < 1 || n > 8192) {
+    const ptr = scratch(packet.length);
+    new Uint8Array(w.memory.buffer, ptr, packet.length).set(packet);
+    if (w.ec3_decode(ctx, ptr, packet.length) < 0) throw new Error(wasmError());
+    const n = w.ec3_samples(ctx);
+    const ch = w.ec3_channels(ctx);
+    const hz = w.ec3_rate(ctx);
+    if (ch < 1 || ch > 8 || hz < 8000 || hz > 192000 || n < 1 || n > 8192) {
       throw new Error(`Unsupported EC-3 PCM format: ${ch} channels, ${hz} Hz`);
     }
     if (channels && (channels !== ch || rate !== hz)) throw new Error('EC-3 channel layout changed mid-segment');
-    channels = ch; rate = hz;
+    channels = ch;
+    rate = hz;
     if (!chunk || filled + n > capacity) {
       finishChunk();
-      capacity = Math.max(hz, n); // Approximately one second of PCM per chunk.
+      capacity = Math.max(hz, n); // 约一秒 PCM 一块
       chunk = new Float32Array(capacity * ch);
     }
+    const basePtr = w.ec3_pcm_ptr(ctx);
+    if (!basePtr) throw new Error('Missing EC-3 PCM buffer');
+    const pcm = new Float32Array(w.memory.buffer, basePtr, ch * n);
     for (let i = 0; i < ch; i++) {
-      const p = d.plane(ctx, i);
-      if (!p) throw new Error('Missing EC-3 PCM plane');
-      chunk.set(new Float32Array(d.module.HEAPU8.buffer, p, n), i * capacity + filled);
+      chunk.set(pcm.subarray(i * n, (i + 1) * n), i * capacity + filled);
     }
     filled += n;
     total += n;
@@ -146,7 +155,7 @@ async function decodeFragment(buffer) {
 self.onmessage = async ({ data }) => {
   try {
     if (data.op === 'flush') {
-      if (decoder && ctx) decoder.flush(ctx);
+      if (wasm && ctx) wasm.ec3_flush(ctx);
       self.postMessage({ id: data.id, ok: true });
       return;
     }

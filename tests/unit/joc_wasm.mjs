@@ -11,8 +11,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 const root = new URL('../../', import.meta.url);
 const wasmPath = process.env.JOC_WASM || new URL('web/joc/joc.wasm', root);
 const eac3 = readFileSync(new URL('crates/joc-core/tests/fixtures/joc_fixture.eac3', root));
-const SPEAKER_SHA256 = '907b8cca070b5f4e4eb07d63d0a60803eb50e12b13a0012ee62403bef830c13a';
-const BINAURAL_SHA256 = '27ff9104fb2691567b6a8fec86def7d2f451e1800ff30ee0369200d7f09d89f9';
+const SPEAKER_SHA256 = '6cc8dbbb89c34e2bdf1fd08d024d29ec5c9dc15a99835cf93164e1b8bca73ecd';
+const BINAURAL_SHA256 = '88706ad9759e799efecfeeedddc768ef0b05f1ced32c8ee1ce6256f95976b3d8';
 const CHANNELS = 6;
 const FRAME = 1536;
 
@@ -166,6 +166,33 @@ test('无效的 HRTF 与 Rosella 模型报错而不是崩溃', () => {
   ex.joc_free(rPtr, badJson.length);
   assert.equal(rHandle, 0);
   assert.match(error(), /virtualizer_parameters|hrtf/i);
+});
+
+test('独立纯 Rust E-AC-3 解码（ec3_*）与自解码入口（joc_push_packet）拒绝损坏输入而不崩溃', () => {
+  const dec = ex.ec3_open();
+  assert.ok(dec, 'ec3_open');
+  const bad = new Uint8Array(64).fill(0x55);
+  const ptr = copyIn(bad);
+  try {
+    assert.equal(ex.ec3_decode(dec, ptr, bad.length), -1);
+    assert.match(error(), /syncframe|eac3/i);
+    ex.ec3_flush(dec);
+    assert.equal(ex.ec3_channels(dec), 0);
+  } finally {
+    ex.joc_free(ptr, bad.length);
+    ex.ec3_close(dec);
+  }
+
+  const h = ex.joc_open(0, 0, 1, 1473, 5.0, 0, 0);
+  assert.ok(h, 'joc_open(0)');
+  const ptr2 = copyIn(bad);
+  try {
+    assert.equal(ex.joc_push_packet(h, ptr2, bad.length), -1);
+    assert.match(error(), /syncframe|eac3/i);
+  } finally {
+    ex.joc_free(ptr2, bad.length);
+    ex.joc_close(h);
+  }
 });
 
 test('Dolby Rosella（builtin PHRTF）渲染 Near / Mid / Far、reset 与交互控制', () => {

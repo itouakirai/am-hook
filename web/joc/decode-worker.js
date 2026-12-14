@@ -1,19 +1,19 @@
 /*
  * E-AC-3 JOC（Dolby Atmos）解码与渲染 Worker（module Worker，由 player.js 的 JocDecoder 使用）。
- * 同一线程内支持全部 Atmos 渲染引擎（均只处理 E-AC-3 Dolby Atmos，不接管立体声）：
- *   - speaker / binaural：EC-3 解码器（ec3.wasm）+ JOC 渲染器（joc.wasm）+ 20 套 SADIE II HRTF；
- *   - rosella：EC-3 解码器 + JOC 渲染器内嵌的 Dolby Rosella 直接对象双耳渲染器（内置 Studio2F 调校或用户自定义 .personalized_headphone）；
- *   - apple：EC-3 解码器 + JOC 渲染器内嵌的纯 Rust Apple 空间音频管线（OAR 7.1.4 + Apple HRIR/BRIR/混响与动态处理，按需加载 General / Movie 预设包）。
+ * 单一纯 Rust 无 FFmpeg WASM（joc.wasm）同时完成 E-AC-3 解码、受保护 EMDF 校验、JOC 16 对象重建与全部 Atmos 渲染引擎
+ * （均只处理 E-AC-3 Dolby Atmos，不接管立体声）：
+ *   - speaker / binaural：Speaker 2.0 或 20 套 SADIE II HRTF；
+ *   - rosella：内嵌 Dolby Rosella 直接对象双耳渲染器（内置 Studio2F 调校或用户自定义 .personalized_headphone）；
+ *   - apple：内嵌纯 Rust Apple 空间音频管线（OAR 7.1.4 + Apple HRIR/BRIR/混响与动态处理，按需加载 General / Movie 预设包）。
  *
  * 主线程每次发一个已解密的 fMP4 分段，收到交错的立体声 Float32Array 与本段的峰值。
  * Seek 是 reset + 预滚（前 skipFrames 帧不输出），与参考实现的流式 API 相同。
- * Worker 在曲目与模式之间复用：按需加载对应 wasm，换曲或切换模式时不必重新下载已缓存的模块。
+ * Worker 在曲目与模式之间复用：按需加载对应预设包，换曲或切换模式时不必重新下载已缓存的模块。
  *
  * 低延迟模式（open 带 port，AudioWorklet 可用时）：分段只拆出 syncframe 排队，按 joc/output-worklet.js 报回的播放进度
  * 逐帧渲染，只比播放位置提前约 0.1 秒，头部朝向、站位、独奏、声层开关等交互控制（controls）立刻听得到。渲染好的立体声经 port
  * 直接交给 AudioWorklet（不经主线程），主线程只收 primed / scene / peak / error 事件。
  */
-import createEc3 from '/assets/ec3/runtime.mjs';
 
 /** 已编译的 HRTF 场（SADIE II，Apache-2.0）；地址写成字面量，服务端与 build-static.mjs 才会换成内容哈希地址 */
 const HRTF_URLS = {
@@ -58,17 +58,12 @@ const LIVE_MAX_TARGET = 12 * 1536;
 /** joc_scene 写出的 float 数（crates/joc-wasm 的 SCENE_FLOATS）：15 个对象的位置、16 路电平与听者站位 */
 const SCENE_FLOATS = 64;
 
-let ec3Promise = null;
-let ec3 = null;
-let ctx = 0;
 let jocPromise = null;
 let joc = null;
 let handle = 0;
 /** 输出前要丢掉的帧数（Seek 的预滚） */
 let pendingSkip = 0;
-/** 常驻缓冲：核心 PCM（交错）、渲染输出、送入的 syncframe */
-let pcmPtr = 0;
-let pcmCapacity = 0;
+/** 常驻缓冲：渲染输出与送入的 syncframe */
 let outPtr = 0;
 let scratchPtr = 0;
 let scratchCapacity = 0;
@@ -169,30 +164,6 @@ function samplesFromFragment(bytes) {
   return out;
 }
 
-async function loadEc3() {
-  if (!ec3Promise) {
-    ec3Promise = fetch('/assets/ec3/ec3.wasm').then(async (response) => {
-      if (!response.ok) throw new Error(`EC-3 WASM HTTP ${response.status}`);
-      const module = await createEc3({ wasmBinary: new Uint8Array(await response.arrayBuffer()) });
-      const wrap = (name, args) => module.cwrap(name, 'number', args);
-      return {
-        module,
-        open: wrap('init_decoder', ['number']),
-        packet: wrap('configure_decode_packet', ['number', 'number']),
-        decode: wrap('decode_packet', ['number', 'bigint']),
-        format: wrap('get_decoded_format', ['number']),
-        plane: wrap('get_decoded_plane_ptr', ['number', 'number']),
-        channels: wrap('get_decoded_channels', ['number']),
-        rate: wrap('get_decoded_sample_rate', ['number']),
-        count: wrap('get_decoded_sample_count', ['number']),
-        close: wrap('close_decoder', ['number']),
-      };
-    });
-    ec3Promise.catch(() => { ec3Promise = null; });
-  }
-  ec3 = await ec3Promise;
-}
-
 /**
  * 边下载边编译（instantiateStreaming），Chrome 还会缓存编译结果，下次不必重新编译；
  * 响应不是 application/wasm 或不支持时退回整体读取后编译
@@ -217,8 +188,6 @@ async function loadJoc() {
   }
   joc = await jocPromise;
   if (!outPtr) {
-    pcmCapacity = 8 * 1536;
-    pcmPtr = alloc(pcmCapacity * 4);
     outPtr = alloc(PULL_FRAMES * 2 * 4);
     gainsPtr = alloc(16 * 4);
     scenePtr = alloc(SCENE_FLOATS * 4);
@@ -250,13 +219,6 @@ function jocError() {
 function check(status) {
   if (status < 0) throw new Error(jocError());
   return status;
-}
-
-/** 新的位置（换曲或 Seek）：EC-3 解码器的重叠状态属于旧位置，重新打开，预滚帧重建它 */
-function restartEc3() {
-  if (ctx) ec3.close(ctx);
-  ctx = ec3.open(1); // 1 = E-AC-3
-  if (!ctx) throw new Error('Cannot open the EC-3 decoder');
 }
 
 async function hrtfBytes(dataset) {
@@ -315,7 +277,7 @@ async function open(options) {
   else if (!options.live) detachLive();
   if (options.controls) setControls(options.controls);
   const mine = epoch;
-  await Promise.all([loadEc3(), loadJoc()]);
+  await loadJoc();
   const apple = options.mode === 'apple';
   const rosella = options.mode === 'rosella';
   const binaural = options.mode === 'binaural';
@@ -356,7 +318,6 @@ async function open(options) {
         : message,
     );
   }
-  restartEc3();
   pendingSkip = 0;
   applyControls();
   if (live) restartLive();
@@ -565,32 +526,10 @@ async function decodeFragment(buffer, onPart) {
 }
 
 function decodePacket(packet, chunks, stats) {
-  const ptr = ec3.packet(ctx, packet.length);
-  if (!ptr) throw new Error('EC-3 packet allocation failed');
-  ec3.module.HEAPU8.set(packet, ptr);
-  const result = ec3.decode(ctx, 0n);
-  if (result < 0) throw new Error(`EC-3 decode failed (${result})`);
-  if (ec3.format(ctx) !== 8) throw new Error('EC-3 decoder returned non-planar float PCM');
-  const n = ec3.count(ctx);
-  const ch = ec3.channels(ctx);
-  if (ch !== 6 && ch !== 8) throw new Error(`Unsupported EC-3 channel count ${ch}`);
-  if (ec3.rate(ctx) !== RATE) throw new Error(`JOC rendering needs 48 kHz E-AC-3, got ${ec3.rate(ctx)} Hz`);
-  if (n < 1 || n * ch > pcmCapacity) throw new Error(`Unexpected EC-3 frame size ${n}`);
-
-  // 平面 PCM -> 交错（JOC 的核心 PCM 接口），声道顺序与解码器相同，由比特流的声道映射决定各声道的用途
-  const pcm = new Float32Array(joc.memory.buffer, pcmPtr, n * ch);
-  for (let c = 0; c < ch; c++) {
-    const plane = ec3.plane(ctx, c);
-    if (!plane) throw new Error('Missing EC-3 PCM plane');
-    const source = new Float32Array(ec3.module.HEAPU8.buffer, plane, n);
-    for (let s = 0; s < n; s++) pcm[s * ch + c] = source[s];
-  }
   const at = scratch(packet.length);
   new Uint8Array(joc.memory.buffer, at, packet.length).set(packet);
-  check(joc.joc_push_eac3(handle, at, packet.length));
-  check(joc.joc_push_pcm(handle, pcmPtr, n, ch));
-  // 一个 MP4 样本包含该时刻全部子流的 syncframe：样本边界就是帧边界，可以直接渲染这一帧
-  check(joc.joc_flush_pending(handle));
+  // 一个 MP4 样本包含该时刻全部子流的 syncframe：在 WASM 内一次性完成 E-AC-3 解码、JOC 重建与渲染
+  check(joc.joc_push_packet(handle, at, packet.length));
   drain(chunks, stats);
 }
 
@@ -635,7 +574,6 @@ self.onmessage = async ({ data }) => {
         if (!isOpen()) throw new Error('JOC stream is not open');
         epoch++;
         check(joc.joc_reset(handle));
-        restartEc3();
         pendingSkip = Math.max(0, Math.round(Number(data.skipFrames)) || 0);
         if (live) restartLive();
         break;

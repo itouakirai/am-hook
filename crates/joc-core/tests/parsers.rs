@@ -5,8 +5,8 @@
 //! C++ reference lives in `tests/` (it needs real material).
 
 use joc_core::bits::{variable_bits, BitReader};
-use joc_core::eac3::parse_syncframe_header;
-use joc_core::id14::{self, FrameParams};
+use joc_core::eac3_dec::{parse_frame_header, verify_frame_crc, StandaloneEc3Decoder};
+use joc_core::joc_dec::{decode_clip_gain, decode_parameter_frame};
 use joc_core::jochrtf;
 use joc_core::speaker::Speaker20;
 use joc_core::timeline::q_to_adm_xyz;
@@ -53,20 +53,23 @@ fn eac3_header(size_words: u16, strmtyp: u8, acmod: u8, lfeon: u8) -> [u8; 16] {
 #[test]
 fn eac3_syncframe_header_is_parsed() {
     let data = eac3_header(1536, 0, 7, 1);
-    let frame = parse_syncframe_header(&data, 0).expect("header parses");
-    assert_eq!(frame.size, 1536 * 2);
-    assert_eq!(frame.codec, 1);
-    assert_eq!(frame.strmtyp, 0);
-    assert_eq!(frame.acmod, 7);
-    assert_eq!(frame.lfeon, 1);
-    assert_eq!(frame.bsid, 16);
-    assert!(!frame.has_chanmap);
+    let frame = parse_frame_header(&data).expect("header parses");
+    assert_eq!(frame.bytes, 1536 * 2);
+    assert_eq!(frame.stream_type, 0);
+    assert_eq!(frame.channel_mode, 7);
+    assert!(frame.lfe);
+    assert_eq!(frame.bitstream_id, 16);
+    assert_eq!(frame.sample_rate, 48000);
+    assert_eq!(frame.blocks, 1);
 }
 
 #[test]
 fn a_missing_syncword_is_rejected() {
     let data = [0u8; 16];
-    assert!(parse_syncframe_header(&data, 0).is_none());
+    assert!(parse_frame_header(&data).is_err());
+    assert!(!verify_frame_crc(&data));
+    let mut dec = StandaloneEc3Decoder::new();
+    assert!(dec.decode_packet(&data).is_err());
 }
 
 /// One dense object, five channels, one parameter band, all matrix deltas zero.
@@ -109,16 +112,15 @@ fn synthetic_id14() -> Vec<u8> {
 #[test]
 fn id14_dense_object_dequantises_to_zero() {
     let payload = synthetic_id14();
-    let mut params = FrameParams::default();
-    id14::parse_id14(&payload, &mut params).expect("ID14 parses");
-    assert_eq!(params.dmx_config_idx, 0);
-    assert_eq!(params.n_channels, 5);
-    assert_eq!(params.n_objects, 1);
-    assert_eq!(params.present_mask, 1);
-    assert!((params.clipgain - 1.0).abs() < 1e-12);
-    assert_eq!(params.objects[0].n_bands, 1);
-    for channel in &params.objects[0].dq[0][..5] {
-        assert_eq!(channel[0], 0.0);
+    let params = decode_parameter_frame(&payload).expect("ID14 parses");
+    assert_eq!(params.downmix_index, 0);
+    assert_eq!(params.downmix_channels, 5);
+    assert_eq!(params.object_count, 1);
+    assert!(params.objects[0].active);
+    assert!((decode_clip_gain(params.field8).unwrap() * 16.0 - 1.0).abs() < 1e-6);
+    assert_eq!(params.objects[0].band_index, 0);
+    for ch in 0..5 {
+        assert_eq!(params.objects[0].matrix[0][ch], 0.0);
     }
 }
 

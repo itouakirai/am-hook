@@ -34,6 +34,8 @@ pub struct AppleRuntime {
     oar: SpeakerPcmRenderer,
     renderer: HeadphoneSpatialRenderer,
     dynamics: HeadphoneDynamicsPipeline48,
+    /// 送入耳机渲染器前要跳过的 JOC 解码前导延迟（实时流为 1473，合成床测试为 0）
+    oar_priming_skip: usize,
     /// 待跳过的前导管线延迟帧数（PartitionedConvolver 128 + Dynamics 690 = 818 帧）
     pending_skip: usize,
     /// 当前姿态（弧度：yaw / pitch / roll）与图层掩码（bit 0/1/2）
@@ -64,6 +66,7 @@ impl AppleRuntime {
             oar,
             renderer,
             dynamics,
+            oar_priming_skip: 0,
             pending_skip: latency,
             pose_rad: [0.0; 3],
             layers: 7,
@@ -78,6 +81,11 @@ impl AppleRuntime {
             right_buf: [0.0; CHUNK_FRAMES],
             output: Vec::new(),
         })
+    }
+
+    /// 设定在 7.1.4 输出进入耳机卷积器之前丢弃的前导样本数（对齐 PR #18 `PresentationPriming{0, 1473}`）。
+    pub fn set_oar_priming(&mut self, samples: usize) {
+        self.oar_priming_skip = samples;
     }
 
     pub fn latency_frames(&self) -> usize {
@@ -129,6 +137,7 @@ impl AppleRuntime {
         self.oar.reset();
         self.renderer.reset();
         self.dynamics.reset();
+        self.oar_priming_skip = 0;
         self.pending_skip = self.latency_frames();
         self.planes_fill = 0;
         self.output.clear();
@@ -140,6 +149,56 @@ impl AppleRuntime {
             let _ = self.renderer.snap_listener_rotation(rot);
         }
         self.renderer.set_layers(self.layers);
+    }
+
+    /// 推送一帧静音（对应恢复状态机缺失 OAM 时的 `silence` 分支：冻结 OAR 状态，只推进耳机卷积器与时间轴）。
+    pub fn submit_silence_frame(&mut self, output_gain: f32) {
+        self.oar.inspector.begin(0);
+        self.block_714.fill(0.0);
+        let blocks = FRAME_SAMPLES / RENDER_BLOCK_SAMPLES;
+        for _ in 0..blocks {
+            self.push_714_block(output_gain);
+        }
+        self.flush_pending_714(output_gain);
+    }
+
+    /// 推送一帧基带回退平面（对应 `PreserveRendererAcrossGaps` 下 `baseTransition` 分支：保持基带声道原位，不做 LFE 重排）。
+    pub fn submit_base_frame(
+        &mut self,
+        base_planar: &[f32],
+        base_channels: usize,
+        oam_payload: &[u8],
+        outer_offset: u32,
+        object_delay_samples: u32,
+        output_gain: f32,
+    ) -> Result<()> {
+        let inspected = inspect_object_payload(oam_payload, 160)?;
+        let signals = inspected.signals.len();
+        if (base_channels != 6 && base_channels != 8)
+            || signals < base_channels
+            || signals > OUTPUT_CHANNELS
+            || base_planar.len() != base_channels * FRAME_SAMPLES
+        {
+            return fail(ErrorKind::LayoutUnsupported, "apple", "Unsupported base-to-object transition layout");
+        }
+        self.reordered[..signals * FRAME_SAMPLES].fill(0.0);
+        self.reordered[..base_channels * FRAME_SAMPLES].copy_from_slice(base_planar);
+        if outer_offset < FRAME_SAMPLES as u32 {
+            self.oar.add_metadata(inspected, outer_offset + object_delay_samples)?;
+        }
+        let blocks = FRAME_SAMPLES / RENDER_BLOCK_SAMPLES;
+        for b in 0..blocks {
+            let start = b * RENDER_BLOCK_SAMPLES;
+            for s in 0..signals {
+                let src = &self.reordered[s * FRAME_SAMPLES + start..s * FRAME_SAMPLES + start + RENDER_BLOCK_SAMPLES];
+                let dst = &mut self.block_in[s * RENDER_BLOCK_SAMPLES..(s + 1) * RENDER_BLOCK_SAMPLES];
+                dst.copy_from_slice(src);
+            }
+            self.oar.process(&self.block_in[..signals * RENDER_BLOCK_SAMPLES], signals, &mut self.block_714)?;
+            self.push_714_block(output_gain);
+        }
+        self.flush_pending_714(output_gain);
+        Ok(())
     }
 
     /// 推送一帧（1536 样本）JOC 重建对象与对应的原始 EMDF ID11（OAM）载荷。
@@ -208,19 +267,44 @@ impl AppleRuntime {
             }
             self.push_714_block(output_gain);
         }
+        self.flush_pending_714(output_gain);
         Ok(())
     }
 
-    fn push_714_block(&mut self, output_gain: f32) {
-        let dst_off = self.planes_fill;
-        for c in 0..CHANNELS_714 {
-            let src = &self.block_714[c * RENDER_BLOCK_SAMPLES..(c + 1) * RENDER_BLOCK_SAMPLES];
-            self.planes_714[c][dst_off..dst_off + RENDER_BLOCK_SAMPLES].copy_from_slice(src);
-        }
-        self.planes_fill += RENDER_BLOCK_SAMPLES;
-        if self.planes_fill == CHUNK_FRAMES {
-            self.flush_planes_chunk(CHUNK_FRAMES, output_gain);
+    fn flush_pending_714(&mut self, output_gain: f32) {
+        if self.planes_fill != 0 {
+            let n = self.planes_fill;
+            self.flush_planes_chunk(n, output_gain);
             self.planes_fill = 0;
+        }
+    }
+
+    fn push_714_block(&mut self, output_gain: f32) {
+        let mut start = 0usize;
+        if self.oar_priming_skip != 0 {
+            let drop_n = self.oar_priming_skip.min(RENDER_BLOCK_SAMPLES);
+            self.oar_priming_skip -= drop_n;
+            start = drop_n;
+            if start == RENDER_BLOCK_SAMPLES {
+                return;
+            }
+        }
+        let mut remain = RENDER_BLOCK_SAMPLES - start;
+        let mut src_off = start;
+        while remain > 0 {
+            let take = remain.min(CHUNK_FRAMES - self.planes_fill);
+            let dst_off = self.planes_fill;
+            for c in 0..CHANNELS_714 {
+                let src = &self.block_714[c * RENDER_BLOCK_SAMPLES + src_off..c * RENDER_BLOCK_SAMPLES + src_off + take];
+                self.planes_714[c][dst_off..dst_off + take].copy_from_slice(src);
+            }
+            self.planes_fill += take;
+            src_off += take;
+            remain -= take;
+            if self.planes_fill == CHUNK_FRAMES {
+                self.flush_planes_chunk(CHUNK_FRAMES, output_gain);
+                self.planes_fill = 0;
+            }
         }
     }
 
@@ -264,11 +348,8 @@ impl AppleRuntime {
         (self.renderer.drain_frames() + self.dynamics.latency_frames()) as u32
     }
 
-    /// 结束流：排空 OAR 限幅器前瞻块，并冲刷卷积器与动态管线的全部尾音。
+    /// 结束流：冲刷当前剩余 7.1.4 缓冲与卷积器、动态管线的全部尾音（与 PR #18 `drainLimiter = false` 一致）。
     pub fn finish(&mut self, output_gain: f32) {
-        if self.oar.drain_limiter(&mut self.block_714) {
-            self.push_714_block(output_gain);
-        }
         if self.planes_fill != 0 {
             let n = self.planes_fill;
             self.flush_planes_chunk(n, output_gain);

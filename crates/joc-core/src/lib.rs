@@ -1,48 +1,36 @@
-//! E-AC-3 JOC (Dolby Atmos) object reconstruction and stereo rendering.
+//! E-AC-3（Dolby Digital Plus）无 FFmpeg 纯 Rust 解码、JOC（Dolby Atmos）对象重建与多引擎立体声渲染。
 //!
-//! The crate is a direct port of the reference C++ core (JustOneCacophony): the
-//! same bitstream syntax, the same DSP graph and the same float64 arithmetic, so
-//! the rendered samples can be compared against the reference at 24-bit
-//! precision.  It runs unchanged on the host (for the comparison harness) and in
-//! the browser (`wasm32-unknown-unknown`).
-//!
-//! Pipeline:
+//! 管线：
 //!
 //! ```text
-//! E-AC-3 syncframes ──> EMDF ──> ID14 (JOC matrix)  ─┐
-//!                                   ID11 (OAMD)      ├─> object reconstruction
-//! 5.1/7.1 core PCM ──────────────────────────────────┘        (QMF, 16 ch)
-//!                                                              │
-//!                                     ┌────────────────────────┴──────────┐
-//!                              speaker 2.0 (equal-power pan)      binaural (.jochrtf)
+//! E-AC-3 syncframes ──> 纯 Rust E-AC-3 解码器（5.1 / 7.1 配对床 + CRC + 延迟增益）
+//!                   ├──> 受保护 EMDF 校验 ──> ID14（JOC 参数）+ ID11（OAM / OAMD）
+//!                   └──> PR #18 JOC 64 带 QMF 16 路对象重建（含元数据丢失恢复）
+//!                                             │
+//!              ┌──────────────────┬───────────┴──────────┬──────────────────┐
+//!         Speaker 2.0        SADIE II 双耳          Dolby Rosella      Apple 空间音频
 //! ```
 
-// The DSP loops keep the reference's index order (and therefore its float
-// summation order); iterator rewrites would obscure the correspondence.
+// 保留 DSP 循序求值与浮点运算顺序，避免迭代器改写引入数值偏差。
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 pub mod apple;
 pub mod binaural;
 pub mod bits;
-pub mod eac3;
-pub mod emdf;
-mod huffman;
-pub mod id14;
+pub mod eac3_dec;
+pub mod emdf_v2;
+pub mod joc_dec;
 pub mod jochrtf;
 pub mod json;
 pub mod npy;
 pub mod oamd;
-pub mod objects16;
-pub mod qmf;
 pub mod rosella;
 pub mod rosella_filterbank;
 pub mod rosella_model;
 pub mod sofa_binaural;
 pub mod speaker;
 pub mod stream;
-pub mod tables_huffman;
 pub mod tables_kernels;
-pub mod tables_qmf;
 pub mod timeline;
 pub mod zip;
 
@@ -140,14 +128,4 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 pub(crate) fn fail<T>(kind: ErrorKind, stage: &'static str, message: impl Into<String>) -> Result<T> {
     Err(Error::new(kind, stage, message))
-}
-
-/// Python's floored modulo (`%`), which the JOC matrix differential decoder uses.
-pub(crate) fn floored_mod(value: i64, modulus: i64) -> i64 {
-    let remainder = value % modulus;
-    if remainder < 0 {
-        remainder + modulus
-    } else {
-        remainder
-    }
 }
