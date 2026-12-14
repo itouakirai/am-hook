@@ -1292,7 +1292,7 @@ mod tests {
         rt.take_output(&mut out);
         let mut left = 0.0;
         let mut right = 0.0;
-        for frame in out.chunks_exact(2) {
+        for frame in out.as_chunks::<2>().0 {
             left += frame[0] * frame[0];
             right += frame[1] * frame[1];
         }
