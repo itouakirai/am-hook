@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 
+use crate::apple::AppleRuntime;
 use crate::binaural::{BinauralRuntime, Controls, Scene};
 use crate::eac3::{Frame, FrameReader, Next};
 use crate::id14::{self, BedPlan, CrossLayerNotes, FrameParams};
@@ -21,6 +22,7 @@ pub enum Mode {
     Speaker20,
     Binaural,
     Rosella,
+    Apple,
     /// Reconstructed `[16][1536]` frames, for the comparison harness.
     Objects16,
 }
@@ -84,6 +86,7 @@ struct FrameMetadata {
     has_joc: bool,
     has_update: bool,
     update: OamdUpdate,
+    oam_payload: Option<Vec<u8>>,
     bed_assignments: Vec<BedAssignment>,
     outer_offset: i64,
     syncframe_offset: usize,
@@ -103,6 +106,7 @@ impl FrameMetadata {
             has_joc: false,
             has_update: false,
             update: OamdUpdate::new(),
+            oam_payload: None,
             bed_assignments: Vec::new(),
             outer_offset: 0,
             syncframe_offset: 0,
@@ -129,6 +133,7 @@ pub struct Stream {
     speaker: Speaker20,
     binaural: Option<BinauralRuntime>,
     rosella: Option<RosellaRuntime>,
+    apple: Option<AppleRuntime>,
     bed5: Vec<f32>,
     lfe: Vec<f32>,
     objects16: Vec<f32>,
@@ -171,6 +176,18 @@ impl Stream {
         } else {
             None
         };
+        let apple = if config.mode == Mode::Apple {
+            let Some(bytes) = config.hrtf.as_deref() else {
+                return fail(
+                    ErrorKind::HrtfNotFound,
+                    "render",
+                    "Apple Spatial playback needs a compiled .appleir preset pack",
+                );
+            };
+            Some(AppleRuntime::open(bytes)?)
+        } else {
+            None
+        };
         Ok(Self {
             config,
             reader: FrameReader::new(),
@@ -189,6 +206,7 @@ impl Stream {
             speaker: Speaker20::new(),
             binaural,
             rosella,
+            apple,
             bed5: Vec::new(),
             lfe: Vec::new(),
             objects16: vec![0.0; OUTPUT_CHANNELS * FRAME_SAMPLES],
@@ -217,13 +235,43 @@ impl Stream {
         if let Some(rosella) = self.rosella.as_mut() {
             rosella.set_controls(controls);
         }
+        if let Some(apple) = self.apple.as_mut() {
+            apple.set_slot_gains(&controls.gains);
+        }
     }
 
     pub fn controls(&self) -> Option<Controls> {
         if let Some(binaural) = self.binaural.as_ref() {
             return Some(binaural.controls());
         }
-        self.rosella.as_ref().map(RosellaRuntime::controls)
+        if let Some(rosella) = self.rosella.as_ref() {
+            return Some(rosella.controls());
+        }
+        self.apple.as_ref().map(|apple| Controls {
+            gains: apple.slot_gains(),
+            ..Controls::default()
+        })
+    }
+
+    pub fn is_apple(&self) -> bool {
+        self.apple.is_some()
+    }
+
+    pub fn set_apple_pose(&mut self, yaw: f64, pitch: f64, roll: f64) -> Result<()> {
+        if let Some(apple) = self.apple.as_mut() {
+            apple.set_pose(yaw as f32, pitch as f32, roll as f32)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_apple_layers(&mut self, mask: u32) {
+        if let Some(apple) = self.apple.as_mut() {
+            apple.set_layers(mask);
+        }
+    }
+
+    pub fn write_apple_scene(&self, out: &mut [f32; 64]) -> bool {
+        self.apple.as_ref().is_some_and(|apple| apple.write_scene(out))
     }
 
     /// The binaural objects' positions and levels since the previous call (`None` for speaker 2.0).
@@ -257,6 +305,9 @@ impl Stream {
         }
         if let Some(rosella) = self.rosella.as_mut() {
             rosella.reset();
+        }
+        if let Some(apple) = self.apple.as_mut() {
+            apple.reset();
         }
         self.info.frames_in = 0;
         self.info.frames_out = 0;
@@ -319,12 +370,20 @@ impl Stream {
         if let Some(payload) = container.find(crate::emdf::ID_OAMD) {
             let mut payload_bytes = Vec::new();
             crate::emdf::extract_payload_bytes(bytes, payload, &mut payload_bytes)?;
-            let update = oamd::parse_id11(&payload_bytes)?;
-            let assignments = oamd::parse_id11_bed_assignments(&payload_bytes)?;
-            self.pending_frame.update = update;
-            self.pending_frame.has_update = true;
-            self.pending_frame.outer_offset = i64::from(payload.sample_offset);
-            self.pending_frame.bed_assignments = assignments;
+            if self.config.mode == Mode::Apple {
+                self.pending_frame.bed_assignments =
+                    oamd::parse_id11_bed_assignments(&payload_bytes).unwrap_or_default();
+                self.pending_frame.oam_payload = Some(payload_bytes);
+                self.pending_frame.has_update = true;
+                self.pending_frame.outer_offset = i64::from(payload.sample_offset);
+            } else {
+                let update = oamd::parse_id11(&payload_bytes)?;
+                let assignments = oamd::parse_id11_bed_assignments(&payload_bytes)?;
+                self.pending_frame.update = update;
+                self.pending_frame.has_update = true;
+                self.pending_frame.outer_offset = i64::from(payload.sample_offset);
+                self.pending_frame.bed_assignments = assignments;
+            }
         }
         Ok(())
     }
@@ -478,12 +537,14 @@ impl Stream {
             self.bed_read_offset += FRAME_SAMPLES * channels;
             self.compact_bed_pending();
 
+            // Apple 空间音频后级带响度归一化与真峰值限幅，送入原始电平、在输出端统一衰减
+            let rebuild_gain = if self.config.mode == Mode::Apple { 1.0 } else { self.gain };
             objects16::rebuild(
                 &mut self.kernel,
                 &params,
                 &self.bed5,
                 &self.lfe,
-                self.gain,
+                rebuild_gain,
                 &mut self.objects16,
             )?;
             self.render_objects(&entry, &params)?;
@@ -545,6 +606,19 @@ impl Stream {
             for value in rendered {
                 self.output.push(value as f32);
             }
+        } else if let Some(apple) = self.apple.as_mut() {
+            apple.submit_frame(
+                &self.objects16,
+                params.n_objects as usize,
+                entry.oam_payload.as_deref(),
+                entry.outer_offset.max(0) as u32,
+                self.config.object_delay_samples,
+                self.gain,
+            )?;
+            let mut rendered = Vec::new();
+            apple.take_output(&mut rendered);
+            self.info.samples_out += (rendered.len() / 2) as u64;
+            self.output.extend_from_slice(&rendered);
         } else {
             let mut buffer = vec![0.0f64; FRAME_SAMPLES * 2];
             self.speaker.process(&self.objects16, update, &mut buffer);
@@ -638,6 +712,11 @@ impl Stream {
                     self.output.push(value as f32);
                 }
             }
+        } else if let Some(apple) = self.apple.as_mut() {
+            apple.finish(self.gain);
+            let mut tail = Vec::new();
+            apple.take_output(&mut tail);
+            self.output.extend_from_slice(&tail);
         }
         self.info.ended = true;
         Ok(())
@@ -648,9 +727,12 @@ impl Stream {
         if let Some(runtime) = self.binaural.as_ref() {
             return runtime.finish_capacity(self.config.tail_seconds);
         }
-        self.rosella
+        if let Some(runtime) = self.rosella.as_ref() {
+            return runtime.finish_capacity(self.config.tail_seconds);
+        }
+        self.apple
             .as_ref()
-            .map(|runtime| runtime.finish_capacity(self.config.tail_seconds))
+            .map(AppleRuntime::drain_capacity)
             .unwrap_or(0)
     }
 }

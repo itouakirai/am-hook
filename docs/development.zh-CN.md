@@ -19,6 +19,7 @@ cargo build --release
 | `lyrics/amll-core.mjs`、`lyrics/amll.css` | `@applemusic-like-lyrics/core`，见 [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules 路径>` |
 | `ec3/ec3.wasm`、`ec3/runtime.mjs` | `@mediabunny/ac3` 1.59.1 | `node scripts/extract-ec3.mjs`，见 [ec3/SOURCE.md](../web/ec3/SOURCE.md) |
 | `joc/hrtf/*.jochrtf` | SADIE II 的 SOFA 文件，由 am-hook-joc 编译 | 本仓库不重新生成，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
+| `joc/apple/*.appleir` | Apple 空间音频 `.ir` / `.aupreset` 预设资源 | `node scripts/pack-apple-ir.mjs <资源目录> web/joc/apple` |
 
 serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）只需要 Node，按同一张资源表生成 `dist/`。
 
@@ -52,7 +53,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 |---|---|
 | `serverless.mjs` | serverless 后端（Vercel 与 Cloudflare 入口）与 `dist/` 的生成 |
 | `alac_check.mjs` | ALAC 检测：原样帧末尾的判定（含 issue #136 中的实例）、moof / init 解析、多 DRM 清单中的预取密钥、频宽结论 |
-| `joc_wasm.mjs` | `web/joc/joc.wasm` 与 `crates/joc-core` 相同的参考摘要、20 组 HRTF、无效 HRTF，以及两种模式的实时倍率 |
+| `joc_wasm.mjs`、`apple_spatial.mjs` | `web/joc/joc.wasm` 与 `crates/joc-core` 相同的参考摘要、20 组 HRTF、Rosella 与 Apple 空间音频（General / Movie 预设包、朝向、声层、场景、reset、实时倍率） |
 | `automix.cjs` | 按 Apple 音频分析规划 AutoMix：响度曲线、拍点与人声 → 重叠区间、增益与变速 |
 | `agent_duet.mjs` | TTML 歌词的对唱侧（`duetSides`，与 AMLL 逐行一致） |
 | `download_core.mjs` | ZIP / ZIP64、iTunes 标签、文件名模板与专辑名后缀、音质选择 |

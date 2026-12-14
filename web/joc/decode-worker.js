@@ -3,7 +3,7 @@
  * 同一线程内支持全部 Atmos 渲染引擎（均只处理 E-AC-3 Dolby Atmos，不接管立体声）：
  *   - speaker / binaural：EC-3 解码器（ec3.wasm）+ JOC 渲染器（joc.wasm）+ 20 套 SADIE II HRTF；
  *   - rosella：EC-3 解码器 + JOC 渲染器内嵌的 Dolby Rosella 直接对象双耳渲染器（内置 Studio2F 调校或用户自定义 .personalized_headphone）；
- *   - apple：Apple 空间音频管线（spatial.wasm：原生 E-AC-3/JOC/OAR 7.1.4 + Apple HRIR/BRIR/混响与动态处理，General / Movie 预设）。
+ *   - apple：EC-3 解码器 + JOC 渲染器内嵌的纯 Rust Apple 空间音频管线（OAR 7.1.4 + Apple HRIR/BRIR/混响与动态处理，按需加载 General / Movie 预设包）。
  *
  * 主线程每次发一个已解密的 fMP4 分段，收到交错的立体声 Float32Array 与本段的峰值。
  * Seek 是 reset + 预滚（前 skipFrames 帧不输出），与参考实现的流式 API 相同。
@@ -14,7 +14,6 @@
  * 直接交给 AudioWorklet（不经主线程），主线程只收 primed / scene / peak / error 事件。
  */
 import createEc3 from '/assets/ec3/runtime.mjs';
-import createSpatial from './spatial.mjs';
 
 /** 已编译的 HRTF 场（SADIE II，Apache-2.0）；地址写成字面量，服务端与 build-static.mjs 才会换成内容哈希地址 */
 const HRTF_URLS = {
@@ -41,6 +40,11 @@ const HRTF_URLS = {
 };
 /** 内置 Dolby Rosella 默认调校（Studio2F，字面量地址供服务端与 build-static.mjs 改写为内容哈希地址） */
 const ROSELLA_BUILTIN_URL = '/assets/joc/rosella/builtin.personalized_headphone';
+/** Apple 空间音频按预设分拆的紧凑 IR/预设包（字面量地址供服务端与 build-static.mjs 改写为内容哈希地址） */
+const APPLE_PACK_URLS = {
+  General: '/assets/joc/apple/general.appleir',
+  Movie: '/assets/joc/apple/movie.appleir',
+};
 /** JOC 的滤波器组、OAMD 时间轴与 HRTF 都按 48 kHz 设计（Apple Music 的 Atmos 均为 48 kHz） */
 const RATE = 48000;
 const PULL_FRAMES = 4096;
@@ -60,18 +64,7 @@ let ctx = 0;
 let jocPromise = null;
 let joc = null;
 let handle = 0;
-/** 当前激活的渲染引擎：'joc'（crates/joc-wasm）或 'apple'（spatial.wasm），未打开时为 null */
-let engineKind = null;
-/** Apple 空间音频模块状态（仅在 mode === 'apple' 时按需加载） */
-let applePromise = null;
-let apple = null;
-let appleOpen = false;
-let appleMovie = false;
-let appleAttenuation = 1;
-let appleScratchPtr = 0;
-let appleScratchCapacity = 0;
-let appleScenePtr = 0;
-/** 输出前要丢掉的帧数（Seek 的预滚，以及 Apple 管线的初始延迟） */
+/** 输出前要丢掉的帧数（Seek 的预滚） */
 let pendingSkip = 0;
 /** 常驻缓冲：核心 PCM（交错）、渲染输出、送入的 syncframe */
 let pcmPtr = 0;
@@ -79,9 +72,10 @@ let pcmCapacity = 0;
 let outPtr = 0;
 let scratchPtr = 0;
 let scratchCapacity = 0;
-/** 最近用过的一组 HRTF 与内置 Rosella 模型（换曲时不必重新下载） */
+/** 最近用过的一组 HRTF、内置 Rosella 模型与 Apple 预设包（换曲时不必重新下载） */
 let hrtfCache = null;
 let rosellaBuiltinCache = null;
+let applePackCache = null;
 /** reset / open / close / abort 时加一：进行中的分段在下一批之前发现已过时就停下，Seek 不必等它解完 */
 let epoch = 0;
 /**
@@ -95,7 +89,7 @@ let gainsPtr = 0;
 let scenePtr = 0;
 
 function isOpen() {
-  return engineKind === 'apple' ? appleOpen : Boolean(handle);
+  return Boolean(handle);
 }
 
 // 两批之间让出线程，排在后面的 abort / reset 消息才能先处理（MessageChannel 没有 setTimeout 的最小间隔）
@@ -282,6 +276,15 @@ async function rosellaBuiltinBytes() {
   return rosellaBuiltinCache;
 }
 
+async function applePackBytes(preset) {
+  if (applePackCache && applePackCache.preset === preset) return applePackCache.bytes;
+  const response = await fetch(APPLE_PACK_URLS[preset]);
+  if (!response.ok) throw new Error(`Apple Spatial ${preset} pack HTTP ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  applePackCache = { preset, bytes };
+  return bytes;
+}
+
 function rosellaProfileIndex(profile) {
   if (profile === 'near') return 0;
   if (profile === 'far') return 2;
@@ -302,32 +305,6 @@ async function validateRosella(text) {
   return { valid: true };
 }
 
-async function loadApple() {
-  if (!applePromise) {
-    // locateFile 写成 /assets/ 字面量，由服务端与 build-static.mjs 改写为内容哈希地址
-    applePromise = createSpatial({ locateFile: () => '/assets/joc/spatial.wasm' })
-      .catch((error) => { applePromise = null; throw error; });
-  }
-  apple = await applePromise;
-  if (!appleScenePtr) {
-    appleScenePtr = apple._malloc(SCENE_FLOATS * 4);
-    if (!appleScenePtr) throw new Error('Apple spatial scene allocation failed');
-  }
-}
-
-function checkApple(status) {
-  if (status < 0) throw new Error(apple.UTF8ToString(apple._spatial_error()) || 'Apple spatial renderer error');
-  return status;
-}
-
-function resetApple() {
-  // 第一个参数固定为 1（仅 Atmos 7.1.4 路径，不走立体声 Scotty 上混）
-  checkApple(apple._spatial_open(1, Number(appleMovie)));
-  appleOpen = true;
-  pendingSkip = apple._spatial_latency();
-  applyControls();
-}
-
 /**
  * options: { mode: 'speaker' | 'binaural' | 'rosella' | 'apple', gainDb, dataset, rosellaProfile, rosellaText, preset, controls, port, live }。
  * port（MessagePort，接 joc/output-worklet.js）进入低延迟模式；之后重新打开（换模式、HRTF 或预设）带 live: true 沿用它
@@ -338,23 +315,17 @@ async function open(options) {
   else if (!options.live) detachLive();
   if (options.controls) setControls(options.controls);
   const mine = epoch;
-  if (options.mode === 'apple') {
-    await loadApple();
-    if (mine !== epoch) throw new DOMException('JOC stream was replaced while opening', 'AbortError');
-    engineKind = 'apple';
-    appleMovie = options.preset === 'Movie';
-    appleAttenuation = 10 ** ((Number(options.gainDb) || 0) / 20);
-    resetApple();
-    if (live) restartLive();
-    return { mode: 'apple', preset: appleMovie ? 'Movie' : 'General', live: Boolean(live) };
-  }
   await Promise.all([loadEc3(), loadJoc()]);
+  const apple = options.mode === 'apple';
   const rosella = options.mode === 'rosella';
   const binaural = options.mode === 'binaural';
   const dataset = Object.hasOwn(HRTF_URLS, options.dataset) ? options.dataset : 'D2';
   const rosellaProfile = ['near', 'mid', 'far'].includes(options.rosellaProfile) ? options.rosellaProfile : 'mid';
+  const preset = options.preset === 'Movie' ? 'Movie' : 'General';
   let field = null;
-  if (rosella) {
+  if (apple) {
+    field = await applePackBytes(preset);
+  } else if (rosella) {
     field = typeof options.rosellaText === 'string' && options.rosellaText.length
       ? new TextEncoder().encode(options.rosellaText)
       : await rosellaBuiltinBytes();
@@ -368,23 +339,28 @@ async function open(options) {
     fieldPtr = alloc(field.length);
     new Uint8Array(joc.memory.buffer, fieldPtr, field.length).set(field);
   }
-  const wasmMode = rosella ? 2 : binaural ? 1 : 0;
+  const wasmMode = apple ? 3 : rosella ? 2 : binaural ? 1 : 0;
   const profileNum = rosella ? rosellaProfileIndex(rosellaProfile) : 1;
   // 对象延迟 1473 样本，结束时最多保留 5 秒房间尾音
   handle = joc.joc_open(wasmMode, Number(options.gainDb) || 0, profileNum, 1473, 5.0, fieldPtr, field ? field.length : 0);
   if (fieldPtr) joc.joc_free(fieldPtr, field.length);
   if (!handle) {
     const message = jocError();
+    if (apple) applePackCache = null; // 不缓存无效的预设包
     if (binaural) hrtfCache = null; // 不缓存无效的 HRTF
     if (rosella && !options.rosellaText) rosellaBuiltinCache = null;
-    throw new Error(rosella ? `Rosella model unavailable: ${message}` : binaural ? `Binaural HRTF ${dataset} unavailable: ${message}` : message);
+    throw new Error(
+      apple ? `Apple Spatial ${preset} pack unavailable: ${message}`
+        : rosella ? `Rosella model unavailable: ${message}`
+        : binaural ? `Binaural HRTF ${dataset} unavailable: ${message}`
+        : message,
+    );
   }
-  engineKind = 'joc';
   restartEc3();
   pendingSkip = 0;
   applyControls();
   if (live) restartLive();
-  return { mode: rosella ? 'rosella' : binaural ? 'binaural' : 'speaker', dataset, rosellaProfile, live: Boolean(live) };
+  return { mode: apple ? 'apple' : rosella ? 'rosella' : binaural ? 'binaural' : 'speaker', dataset, rosellaProfile, preset, live: Boolean(live) };
 }
 
 /** 合并主线程发来的控制项（只带变了的字段也可以）并交给渲染器 */
@@ -398,19 +374,11 @@ function setControls(patch) {
 }
 
 function applyControls() {
-  if (engineKind === 'apple') {
-    if (!appleOpen) return;
-    checkApple(apple._spatial_pose(controls.yaw, controls.pitch, controls.roll));
-    apple._spatial_layers(controls.layers);
-    let muted = 0;
-    controls.gains.forEach((gain, i) => { if (!gain) muted |= 1 << i; });
-    apple._spatial_inspect(Number(Boolean(live && live.scene)), muted);
-    return;
-  }
   if (!handle) return;
   new Float32Array(joc.memory.buffer, gainsPtr, 16).set(controls.gains);
   const c = controls;
   check(joc.joc_set_controls(handle, c.yaw, c.pitch, c.roll, c.x, c.y, c.z, c.focus, c.height, gainsPtr));
+  check(joc.joc_set_layers(handle, c.layers));
 }
 
 function attachLive(port) {
@@ -484,14 +452,9 @@ async function pumpLive() {
         state.ended = true;
         const chunks = [];
         const stats = { peak: 0, over: 0 };
-        if (engineKind === 'apple') {
-          checkApple(apple._spatial_finish());
-          drainApple(chunks, stats);
-        } else {
-          check(joc.joc_flush(handle));
-          pendingSkip = 0;
-          drain(chunks, stats);
-        }
+        check(joc.joc_flush(handle));
+        pendingSkip = 0;
+        drain(chunks, stats);
         sendLive(state, chunks, stats);
         state.port.postMessage({ epoch, end: true });
         if (!state.primed) {
@@ -525,16 +488,9 @@ function sendLive(state, chunks, stats) {
     state.peakAt = state.out;
     self.postMessage({ event: 'peak', peak: stats.peak });
   }
-  if (state.scene) {
-    if (engineKind === 'apple') {
-      if (apple._spatial_scene(appleScenePtr)) {
-        const data = new Float32Array(apple.HEAPU8.buffer, appleScenePtr, SCENE_FLOATS).slice();
-        self.postMessage({ event: 'scene', epoch, at: state.out, lead: state.sent - state.played, data }, [data.buffer]);
-      }
-    } else if (check(joc.joc_scene(handle, scenePtr))) {
-      const data = new Float32Array(joc.memory.buffer, scenePtr, SCENE_FLOATS).slice();
-      self.postMessage({ event: 'scene', epoch, at: state.out, lead: state.sent - state.played, data }, [data.buffer]);
-    }
+  if (state.scene && check(joc.joc_scene(handle, scenePtr))) {
+    const data = new Float32Array(joc.memory.buffer, scenePtr, SCENE_FLOATS).slice();
+    self.postMessage({ event: 'scene', epoch, at: state.out, lead: state.sent - state.played, data }, [data.buffer]);
   }
 }
 
@@ -542,29 +498,7 @@ function close() {
   epoch++;
   if (handle) joc.joc_close(handle);
   handle = 0;
-  if (appleOpen) apple._spatial_close();
-  appleOpen = false;
-  engineKind = null;
   pendingSkip = 0;
-}
-
-/** 取出 Apple 空间音频管线产出的立体声，按 pendingSkip 丢掉延迟/预滚并应用输出衰减 */
-function drainApple(chunks, stats) {
-  const count = apple._spatial_count();
-  if (!count) return;
-  const skip = Math.min(pendingSkip, count / 2);
-  pendingSkip -= skip;
-  if (2 * skip === count) return;
-  const ptr = apple._spatial_output() / 4;
-  // 每次从最新的 HEAPF32 读取（ALLOW_MEMORY_GROWTH 可能更换底层 ArrayBuffer）
-  const frames = apple.HEAPF32.slice(ptr + 2 * skip, ptr + count);
-  for (let i = 0; i < frames.length; i++) {
-    frames[i] *= appleAttenuation;
-    const value = Math.abs(frames[i]);
-    if (value > stats.peak) stats.peak = value;
-    if (value > 1) stats.over++;
-  }
-  chunks.push(frames);
 }
 
 /** 取出渲染器里已经算好的立体声，按 pendingSkip 丢掉预滚部分，并统计峰值与超过满刻度的样本数 */
@@ -631,22 +565,6 @@ async function decodeFragment(buffer, onPart) {
 }
 
 function decodePacket(packet, chunks, stats) {
-  if (engineKind === 'apple') {
-    if (packet.byteLength > appleScratchCapacity) {
-      if (appleScratchPtr) apple._free(appleScratchPtr);
-      appleScratchPtr = 0;
-      appleScratchCapacity = Math.max(16384, packet.byteLength);
-      appleScratchPtr = apple._malloc(appleScratchCapacity);
-      if (!appleScratchPtr) {
-        appleScratchCapacity = 0;
-        throw new Error('Apple spatial input allocation failed');
-      }
-    }
-    apple.HEAPU8.set(packet, appleScratchPtr);
-    checkApple(apple._spatial_packet(appleScratchPtr, packet.length));
-    drainApple(chunks, stats);
-    return;
-  }
   const ptr = ec3.packet(ctx, packet.length);
   if (!ptr) throw new Error('EC-3 packet allocation failed');
   ec3.module.HEAPU8.set(packet, ptr);
@@ -681,14 +599,9 @@ function finish() {
   if (!isOpen()) return { rate: RATE, samples: 0, frames: new Float32Array(0), peak: 0, over: 0 };
   const chunks = [];
   const stats = { peak: 0, over: 0 };
-  if (engineKind === 'apple') {
-    checkApple(apple._spatial_finish());
-    drainApple(chunks, stats);
-  } else {
-    check(joc.joc_flush(handle));
-    pendingSkip = 0;
-    drain(chunks, stats);
-  }
+  check(joc.joc_flush(handle));
+  pendingSkip = 0;
+  drain(chunks, stats);
   const frames = joinChunks(chunks);
   return { rate: RATE, samples: frames.length / 2, frames, peak: stats.peak, over: stats.over };
 }
@@ -721,19 +634,13 @@ self.onmessage = async ({ data }) => {
       case 'reset':
         if (!isOpen()) throw new Error('JOC stream is not open');
         epoch++;
-        if (engineKind === 'apple') {
-          resetApple();
-          pendingSkip += Math.max(0, Math.round(Number(data.skipFrames)) || 0);
-        } else {
-          check(joc.joc_reset(handle));
-          restartEc3();
-          pendingSkip = Math.max(0, Math.round(Number(data.skipFrames)) || 0);
-        }
+        check(joc.joc_reset(handle));
+        restartEc3();
+        pendingSkip = Math.max(0, Math.round(Number(data.skipFrames)) || 0);
         if (live) restartLive();
         break;
       case 'gain':
-        if (engineKind === 'apple') appleAttenuation = 10 ** ((Number(data.gainDb) || 0) / 20);
-        else if (handle) check(joc.joc_set_gain(handle, Number(data.gainDb) || 0));
+        if (handle) check(joc.joc_set_gain(handle, Number(data.gainDb) || 0));
         break;
       case 'controls':
         setControls(data.controls || {});
@@ -741,7 +648,6 @@ self.onmessage = async ({ data }) => {
       case 'scene':
         // 声场界面打开时才每帧发场景
         if (live) live.scene = Boolean(data.on);
-        if (engineKind === 'apple' && appleOpen) applyControls();
         break;
       case 'finish':
         if (live) {

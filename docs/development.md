@@ -19,6 +19,7 @@ The binary is written to `target/release/am-hook` (`am-hook.exe` on Windows). Al
 | `lyrics/amll-core.mjs`, `lyrics/amll.css` | `@applemusic-like-lyrics/core`, see [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules>` |
 | `ec3/ec3.wasm`, `ec3/runtime.mjs` | `@mediabunny/ac3` 1.59.1 | `node scripts/extract-ec3.mjs`, see [ec3/SOURCE.md](../web/ec3/SOURCE.md) |
 | `joc/hrtf/*.jochrtf` | SADIE II SOFA files, compiled by am-hook-joc | Not rebuilt here, see [joc/NOTICE.md](../web/joc/NOTICE.md) |
+| `joc/apple/*.appleir` | Apple Spatial `.ir` / `.aupreset` assets | `node scripts/pack-apple-ir.mjs <assets-dir> web/joc/apple` |
 
 The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) needs only Node and writes `dist/` from the same asset table.
 
@@ -52,7 +53,7 @@ Rust unit tests cover the browser media core (PlayReady and Widevine license dec
 |---|---|
 | `serverless.mjs` | The serverless backend (Vercel and Cloudflare entries) and the `dist/` layout |
 | `alac_check.mjs` | ALAC check: escape-frame end verdicts (including the cases from issue #136), moof / init parsing, the prefetch key in multi-DRM playlists, bandwidth verdicts |
-| `joc_wasm.mjs` | `web/joc/joc.wasm` against the same reference digests as `crates/joc-core`, all 20 HRTF fields, an invalid HRTF, and the real-time factor of both modes |
+| `joc_wasm.mjs`, `apple_spatial.mjs` | `web/joc/joc.wasm` against the same reference digests as `crates/joc-core`, all 20 HRTF fields, Rosella, and Apple Spatial (`General / Movie` packs, pose, layers, scene, reset, real-time factor) |
 | `automix.cjs` | AutoMix planning from Apple's audio analysis: loudness curves, beats and vocals → overlap, gain and rate |
 | `agent_duet.mjs` | Duet sides of TTML lyrics (`duetSides`, matching AMLL line by line) |
 | `download_core.mjs` | ZIP / ZIP64, iTunes tags, file name templates, album name suffix, quality choice |

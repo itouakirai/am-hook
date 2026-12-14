@@ -72,7 +72,7 @@ box 处理：FairPlay 元数据 box（`sinf`、`senc`、`saiz`、`saio`、`pssh`
 | ALAC 包尾修复与 ALAC 检测 | `alac-check.mjs`、`views/alac-check-dialog.mjs`、`flac/` | `crates/am-alac`、`crates/am-flac-wasm`（`analysis.rs`） |
 | 专辑区域检测 | `views/region-check-dialog.mjs`（入口在 `views/album.mjs`） | 只用 `/amp/v1/catalog`（`src/amp.rs`、`serverless/core.mjs`） |
 | ALAC 转 FLAC 与 EC-3 PCM 回退 | `flac/`、`ec3/`、`player/player.js` 中的引擎 | `crates/am-flac-wasm` |
-| 全景声对象渲染（JOC） | `joc/`（Worker、AudioWorklet、声场界面、Galaxy Buds 头部跟踪 `galaxy-buds.mjs`、SADIE II HRTF、Rosella 内置 PHRTF 与 Apple `spatial.wasm`）、`player/player.js` 的 `JocEngine` / `JocLiveEngine` | `crates/joc-core`、`crates/joc-wasm` |
+| 全景声对象渲染（JOC） | `joc/`（Worker、AudioWorklet、声场界面、Galaxy Buds 头部跟踪 `galaxy-buds.mjs`、SADIE II HRTF、Rosella 内置 PHRTF 与 Apple 预设包 `apple/*.appleir`）、`player/player.js` 的 `JocEngine` / `JocLiveEngine` | `crates/joc-core`、`crates/joc-wasm` |
 | AutoMix 与交叉淡化 | `player/automix.js`（规划）、`player/player.js` 的 `Mixer` / `Voice` | — |
 | MV | `mv/`（播放列表、引擎、字幕）、`views/mv.mjs`、`media/` | `src/handlers.rs`（`/parse/mv*`、`/mv/*`）、`crates/am-media`（PlayReady、CENC/CBCS、合并、defrag、字幕） |
 | 为你推荐（主页） | `views/browse.mjs`（`for-you` 页面、`renderReco`、`posterCard`）、`station.mjs`（`recommendations`）、入口砖块 `views/categories.mjs`（`forYouBrick`） | `src/amp.rs`（`station_recommendation*`）、`serverless/core.mjs` |
@@ -126,7 +126,7 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
                        （MV、电台、AAC-LC 歌曲、歌曲下载）
   flac/                ALAC 转 FLAC 的 Worker、flac.wasm、FLAC 初始化分段
   ec3/                 EC-3 PCM 回退：解码 Worker、runtime 与 ec3.wasm（@mediabunny/ac3，见 SOURCE.md）
-  joc/                 全景声对象（JOC）：解码 Worker、joc.wasm、spatial.mjs/wasm（Apple Atmos）、AudioWorklet 输出端、声场界面、hrtf/（SADIE II）、rosella/（内置 PHRTF）
+  joc/                 全景声对象（JOC）：解码 Worker、joc.wasm、AudioWorklet 输出端、声场界面、hrtf/（SADIE II）、rosella/（内置 PHRTF）、apple/（Apple 空间音频预设包）
   mv/                  MV 播放列表与选轨（hls.mjs）、播放与下载（engine.mjs）、CEA-608 字幕、电台 HLS（radio.mjs）、样式
   download/            批量下载：管理器（downloads.mjs）、下载中心（center.mjs）、iTunes 标签、ZIP、文件名、动态封面（motion.mjs）
   lyrics/              歌词界面：panel.mjs（接入播放器）、TTML 解析、LRC 导出、AMLL 打包、封面动态背景、节拍律动、字体库与字体目录
@@ -142,12 +142,12 @@ crates/
   am-media/            浏览器媒体核心：PlayReady、Widevine、CENC/CBCS、字幕修复、MP4 合并与 defrag
   am-media-wasm/       am-media 的浏览器 C ABI（-> web/media/media.wasm）
   temari/              内置的 Temari FairPlay 解密库
-  joc-core/            E-AC-3 JOC 对象重建、Speaker 2.0、SADIE II 双耳与 Dolby Rosella 渲染（来自 am-hook-joc / JustOneCacophony）
+  joc-core/            E-AC-3 JOC 对象重建、Speaker 2.0、SADIE II 双耳、Dolby Rosella 与 Apple 空间音频耳机渲染（来自 am-hook-joc / JustOneCacophony）
   joc-wasm/            joc-core 的浏览器 C ABI（-> web/joc/joc.wasm）
 serverless/            serverless 后端：core.mjs（对应 amp.rs 与 handlers.rs）、cloudflare.mjs（Worker 入口）
 api/handler.mjs        Vercel Edge Function 入口（目录名由 Vercel 规定）
 vendor/                生成 web/ 文件所用的第三方源码：alac（ALAC 解码器）、amll（歌词播放器打包入口）、cea608（hls.js 的解析器）
-scripts/               build-wasm.sh、build-static.mjs（serverless 的 dist/）、build-amll.cjs、build-cea608.cjs、extract-ec3.mjs
+scripts/               build-wasm.sh、build-static.mjs（serverless 的 dist/）、build-amll.cjs、build-cea608.cjs、extract-ec3.mjs、pack-apple-ir.mjs
 tests/                 Rust 集成测试（*.rs）与 Node 测试：unit/、ui/、live/、support/（共用工具）、run.mjs
 docs/                  本文档与 README 截图
 ```

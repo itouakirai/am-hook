@@ -55,7 +55,8 @@ pub unsafe extern "C" fn joc_free(ptr: *mut u8, len: usize) {
 }
 
 /// `mode`: 0 = speaker 2.0, 1 = binaural (SADIE II `.jochrtf`), 2 = Dolby Rosella
-/// (`.personalized_headphone` JSON).  `hrtf` carries the model bytes and may be null for speaker.
+/// (`.personalized_headphone` JSON), 3 = Apple Spatial Audio (`.appleir` pack).
+/// `hrtf` carries the model bytes and may be null for speaker.
 /// `profile`: 0 near, 1 mid, 2 far.
 ///
 /// # Safety
@@ -83,6 +84,7 @@ pub unsafe extern "C" fn joc_open(
     let mode = match mode {
         1 => Mode::Binaural,
         2 => Mode::Rosella,
+        3 => Mode::Apple,
         _ => Mode::Speaker20,
     };
     let config = StreamConfig {
@@ -219,6 +221,11 @@ pub unsafe extern "C" fn joc_set_controls(
         return 0;
     };
     let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+    if stream.is_apple() {
+        if let Err(error) = stream.set_apple_pose(finite(yaw), finite(pitch), finite(roll)) {
+            return report(error);
+        }
+    }
     controls.head = head_rotation(finite(yaw), finite(pitch), finite(roll));
     controls.walk = [finite(x), finite(y), finite(z)];
     controls.focus = focus;
@@ -230,6 +237,21 @@ pub unsafe extern "C" fn joc_set_controls(
     }
     stream.set_controls(&controls);
     0
+}
+
+/// Apple 空间音频三层开关掩码（bit 0 直达+低频、bit 1 早期反射、bit 2 后期混响）；其他模式忽略。
+///
+/// # Safety
+/// `stream` must come from `joc_open`.
+#[no_mangle]
+pub unsafe extern "C" fn joc_set_layers(stream: *mut Stream, mask: u32) -> i32 {
+    match stream.as_mut() {
+        Some(stream) => {
+            stream.set_apple_layers(mask);
+            0
+        }
+        None => report("null stream"),
+    }
 }
 
 /// Floats written by `joc_scene`: 15 object positions (ADM x, y, z), 16 RMS levels (LFE, then the
@@ -246,6 +268,11 @@ pub unsafe extern "C" fn joc_scene(stream: *mut Stream, out: *mut f32) -> i32 {
     let Some(stream) = stream.as_mut() else {
         return report("null stream");
     };
+    if stream.is_apple() {
+        let out = std::slice::from_raw_parts_mut(out, SCENE_FLOATS);
+        let arr: &mut [f32; SCENE_FLOATS] = out.try_into().unwrap();
+        return i32::from(stream.write_apple_scene(arr));
+    }
     let (Some(scene), Some(controls)) = (stream.take_scene(), stream.controls()) else {
         return 0;
     };

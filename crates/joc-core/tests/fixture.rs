@@ -17,6 +17,8 @@ const EAC3: &[u8] = include_bytes!("fixtures/joc_fixture.eac3");
 const D2: &[u8] = include_bytes!("../../../web/joc/hrtf/D2.jochrtf");
 const BUILTIN_ROSELLA: &[u8] =
     include_bytes!("../../../web/joc/rosella/builtin.personalized_headphone");
+const APPLE_GENERAL: &[u8] = include_bytes!("../../../web/joc/apple/general.appleir");
+const APPLE_MOVIE: &[u8] = include_bytes!("../../../web/joc/apple/movie.appleir");
 const CHANNELS: usize = 6;
 const TONES_HZ: [f64; 6] = [440.0, 554.0, 659.0, 880.0, 110.0, 55.0];
 const AMPLITUDE: f64 = 0.08;
@@ -350,6 +352,114 @@ fn rosella_renders_fixture_profiles_flush_and_controls() {
         }
         assert_ne!(digest(&turned), digests[1]);
         assert!(peak(&turned) > 0.01 && peak(&turned) < 2.0);
+    });
+}
+
+#[test]
+fn apple_renders_fixture_presets_flush_pose_layers_and_reset() {
+    on_big_stack(|| {
+        // 校验损坏的预设包会被拒绝
+        let mut corrupt = APPLE_GENERAL.to_vec();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        assert!(Stream::new(StreamConfig { mode: Mode::Apple, hrtf: Some(corrupt), ..StreamConfig::default() }).is_err());
+
+        // General 与 Movie 预设渲染结果非静音、有限且互相区分
+        let gen_out = render(Mode::Apple, Some(APPLE_GENERAL), true, false);
+        let mov_out = render(Mode::Apple, Some(APPLE_MOVIE), true, false);
+        assert_eq!(gen_out.len(), (24 * FRAME_SAMPLES - 818) * 2);
+        assert_eq!(mov_out.len(), (24 * FRAME_SAMPLES - 818) * 2);
+        let gen_peak = peak(&gen_out);
+        let mov_peak = peak(&mov_out);
+        assert!(gen_peak > 0.05 && gen_peak < 1.5, "apple general peak={gen_peak}");
+        assert!(mov_peak > 0.05 && mov_peak < 1.5, "apple movie peak={mov_peak}");
+        let gen_digest = digest(&gen_out);
+        assert_ne!(gen_digest, digest(&mov_out));
+
+        // Flush 补齐管线延迟与房间尾音，前缀与流式输出逐样本一致
+        let finished = render(Mode::Apple, Some(APPLE_GENERAL), true, true);
+        assert!(finished.len() >= 24 * FRAME_SAMPLES * 2);
+        assert_eq!(&finished[..gen_out.len()], &gen_out[..]);
+        peak(&finished);
+
+        // Reset 后重播应与首次渲染逐位一致，同时验证姿态、三层开关、静音与场景导出
+        let frames = frames();
+        let bed = bed(frames.len());
+        let mut stream = Stream::new(StreamConfig {
+            mode: Mode::Apple,
+            hrtf: Some(APPLE_GENERAL.to_vec()),
+            ..StreamConfig::default()
+        })
+        .expect("open apple");
+
+        let run_stream = |stream: &mut Stream| -> (Vec<f32>, [f32; 64], bool) {
+            let mut out = Vec::new();
+            let mut buf = vec![0.0f32; 4096 * 2];
+            let mut last_scene = [0.0f32; 64];
+            let mut has_scene = false;
+            for (index, frame) in frames.iter().enumerate() {
+                stream.push_eac3(frame).expect("push_eac3");
+                stream
+                    .push_pcm(&bed[index * FRAME_SAMPLES * CHANNELS..(index + 1) * FRAME_SAMPLES * CHANNELS], CHANNELS)
+                    .expect("push_pcm");
+                stream.flush_pending().expect("flush_pending");
+                let mut cur = [0.0f32; 64];
+                if stream.write_apple_scene(&mut cur) {
+                    last_scene = cur;
+                    has_scene = true;
+                }
+                loop {
+                    let n = stream.pull(&mut buf, 4096).expect("pull");
+                    if n == 0 {
+                        break;
+                    }
+                    out.extend_from_slice(&buf[..n * 2]);
+                }
+            }
+            (out, last_scene, has_scene)
+        };
+
+        // 先跑 8 帧再 reset，验证完全恢复干净状态
+        for (index, frame) in frames.iter().take(8).enumerate() {
+            stream.push_eac3(frame).expect("push_eac3");
+            stream
+                .push_pcm(&bed[index * FRAME_SAMPLES * CHANNELS..(index + 1) * FRAME_SAMPLES * CHANNELS], CHANNELS)
+                .expect("push_pcm");
+            stream.flush_pending().expect("flush_pending");
+        }
+        stream.reset();
+        let (after_reset, scene, has_scene) = run_stream(&mut stream);
+        assert_eq!(digest(&after_reset), gen_digest);
+        assert!(has_scene);
+        assert!(scene[45..61].iter().any(|&v| v > 1e-3), "apple scene levels: {:?}", &scene[45..61]);
+        assert!(scene[..45].iter().any(|v| v.is_finite()));
+
+        // 转头应明显改变输出
+        stream.reset();
+        stream.set_apple_pose(1.2, 0.2, 0.0).expect("pose");
+        let (turned, _, _) = run_stream(&mut stream);
+        assert_ne!(digest(&turned), gen_digest);
+        assert!(peak(&turned) > 0.01);
+
+        // 图层掩码设为 0 应静音；只开直达层（1）应与全开（7）不同
+        stream.reset();
+        stream.set_apple_pose(0.0, 0.0, 0.0).expect("pose");
+        stream.set_apple_layers(0);
+        let (layers_off, _, _) = run_stream(&mut stream);
+        assert!(peak(&layers_off) < 1e-5, "layers=0 peak={}", peak(&layers_off));
+
+        stream.reset();
+        stream.set_apple_layers(1);
+        let (direct_only, _, _) = run_stream(&mut stream);
+        assert_ne!(digest(&direct_only), gen_digest);
+        assert!(peak(&direct_only) > 0.05);
+
+        // 全静音增益应静音
+        stream.reset();
+        stream.set_apple_layers(7);
+        stream.set_controls(&Controls { gains: [0.0; 16], ..Controls::default() });
+        let (muted, _, _) = run_stream(&mut stream);
+        assert!(peak(&muted) < 1e-5, "muted peak={}", peak(&muted));
     });
 }
 

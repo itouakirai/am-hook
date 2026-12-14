@@ -21,6 +21,7 @@
 // summation order); iterator rewrites would obscure the correspondence.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
+pub mod apple;
 pub mod binaural;
 pub mod bits;
 pub mod eac3;
