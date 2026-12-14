@@ -715,26 +715,44 @@ export function mount({ root, signal, onLangChange, toast }) {
         a.addEventListener('click', (e) => {
           e.preventDefault();
           showTab(tabName, id);
-          markToc(nav, id);
         });
         return a;
       })));
   }
 
-  function markToc(nav, id) {
+  /** 仅横向滚动目录自身以露出当前项（避免 scrollIntoView 拉动外层页面；Safari / Firefox 尚不支持 container: 'nearest'） */
+  function revealTocItem(list, item) {
+    if (!list || list.scrollWidth <= list.clientWidth + 2) return;
+    const style = getComputedStyle(list);
+    const padStart = parseFloat(style.scrollPaddingLeft) || 0;
+    const padEnd = parseFloat(style.scrollPaddingRight) || 0;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    let delta = 0;
+    if (itemRect.left < listRect.left + padStart) delta = itemRect.left - (listRect.left + padStart);
+    else if (itemRect.right > listRect.right - padEnd) delta = itemRect.right - (listRect.right - padEnd);
+    if (!delta) return;
+    const maxLeft = list.scrollWidth - list.clientWidth;
+    const target = Math.max(0, Math.min(maxLeft, list.scrollLeft + delta));
+    if (Math.abs(target - list.scrollLeft) > 0.5) list.scrollTo({ left: target });
+  }
+
+  function markToc(nav, id, { onlyOnChange = false } = {}) {
     if (!nav) return;
+    let active = null;
+    let changed = false;
     for (const a of nav.querySelectorAll('.set-toc-link')) {
       if (a.dataset.tocFor === id) {
-        a.setAttribute('aria-current', 'location');
-        // 仅在窄屏横向滚动条模式中滚动目录本身，不打断主页面滚动
-        const list = nav.querySelector('.set-toc-list');
-        if (list && list.scrollWidth > list.clientWidth + 2) {
-          a.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        active = a;
+        if (a.getAttribute('aria-current') !== 'location') {
+          a.setAttribute('aria-current', 'location');
+          changed = true;
         }
-      } else {
+      } else if (a.hasAttribute('aria-current')) {
         a.removeAttribute('aria-current');
       }
     }
+    if (active && (!onlyOnChange || changed)) revealTocItem(nav.querySelector('.set-toc-list'), active);
   }
 
   /** 滚动监听：把当前位于视口上方的分组同步高亮到对应目录 */
@@ -754,7 +772,7 @@ export function mount({ root, signal, onLangChange, toast }) {
         else visible.delete(entry.target);
       }
       const active = groups.find((g) => visible.has(g));
-      if (active) markToc(nav, active.id);
+      if (active) markToc(nav, active.id, { onlyOnChange: true });
     }, { rootMargin: '-96px 0px -58% 0px', threshold: 0 });
     for (const g of groups) spyObserver.observe(g);
   }

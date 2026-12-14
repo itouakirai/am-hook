@@ -171,7 +171,73 @@ async function openContext(browser, { width = 1280, height = 900, colorScheme = 
       await context.close();
     }
 
-    console.log('Passed settings UI: monochrome general icons, tabs, keyboard radiogroups, persistence, reset cancel, font catalog invariants and responsive layout.');
+    // 3. 移动端窄屏下播放与下载页向下滚动不被横向目录拉回顶部，目录同步滚动且点击跳转正常
+    {
+      const { context, page, errors } = await openContext(browser, { width: 390, height: 844, colorScheme: 'dark', lang: 'zh' });
+      for (const [tab, firstId, lastId] of [
+        ['playback', 'play-quality', 'lyrics-font'],
+        ['download', 'quality', 'lyrics'],
+      ]) {
+        await page.goto(`http://am.test/settings#${tab}`);
+        await page.locator('.set-title').waitFor();
+        const tocOverflow = await page.evaluate((name) => {
+          const list = document.querySelector(`#${name} .set-toc-list`);
+          return list.scrollWidth > list.clientWidth + 2;
+        }, tab);
+        assert.equal(tocOverflow, true, `${tab} horizontal TOC should overflow on mobile`);
+
+        const maxY = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+        assert.ok(maxY > 1000, `${tab} should be tall enough to scroll on mobile`);
+        for (const ratio of [0.25, 0.5, 0.75, 1]) {
+          const targetY = Math.round(maxY * ratio);
+          await page.evaluate((y) => window.scrollTo(0, y), targetY);
+          await page.waitForTimeout(120);
+          const actualY = await page.evaluate(() => window.scrollY);
+          assert.ok(Math.abs(actualY - targetY) <= 2, `${tab} scroll pulled back at ratio ${ratio}: expected ${targetY}, got ${actualY}`);
+        }
+
+        const atBottom = await page.evaluate((name) => {
+          const list = document.querySelector(`#${name} .set-toc-list`);
+          const active = document.querySelector(`#${name} .set-toc-link[aria-current="location"]`);
+          const lr = list.getBoundingClientRect();
+          const ar = active.getBoundingClientRect();
+          return {
+            id: active.dataset.tocFor,
+            scrollLeft: list.scrollLeft,
+            visible: ar.left >= lr.left - 1 && ar.right <= lr.right + 1,
+          };
+        }, tab);
+        assert.equal(atBottom.id, lastId, `${tab} scroll-spy should highlight #${lastId} at bottom`);
+        assert.ok(atBottom.scrollLeft > 0, `${tab} horizontal TOC should scroll to reveal #${lastId}`);
+        assert.equal(atBottom.visible, true, `${tab} active TOC link should stay inside TOC viewport`);
+
+        // 回到顶部后，首项重新高亮且横向目录回到起点
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.waitForTimeout(150);
+        const atTop = await page.evaluate((name) => {
+          const list = document.querySelector(`#${name} .set-toc-list`);
+          const active = document.querySelector(`#${name} .set-toc-link[aria-current="location"]`);
+          return { id: active.dataset.tocFor, scrollLeft: list.scrollLeft };
+        }, tab);
+        assert.equal(atTop.id, firstId, `${tab} scroll-spy should return to #${firstId} at top`);
+        assert.equal(atTop.scrollLeft, 0, `${tab} horizontal TOC should scroll back to start`);
+
+        // 点击横向目录中的尾部项，页面应顺利滚到目标分组而不被中断
+        await page.evaluate((name) => {
+          const list = document.querySelector(`#${name} .set-toc-list`);
+          list.scrollLeft = list.scrollWidth;
+        }, tab);
+        await page.click(`#${tab} .set-toc-link[data-toc-for="${lastId}"]`);
+        await page.waitForFunction((id) => {
+          const top = document.querySelector(`#${id}`).getBoundingClientRect().top;
+          return window.scrollY > 500 && top >= 0 && top < 180;
+        }, lastId, { timeout: 3000 });
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    console.log('Passed settings UI: monochrome general icons, tabs, keyboard radiogroups, persistence, reset cancel, font catalog invariants, mobile scroll and responsive layout.');
   } finally {
     await browser.close();
   }
