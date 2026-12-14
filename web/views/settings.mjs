@@ -842,20 +842,22 @@ export function mount({ root, signal, onLangChange, toast }) {
     const [mode, syncMode] = radios(t('set.jocMode'), OPTIONS.joc.mode.map((v) => [v, t(`set.joc.${v}`)]), (v) => setJoc({ mode: v }));
     playControls.push(({ joc }) => syncMode(joc.mode));
 
-    // HRTF：SADIE II 数据库的 20 位受试者（仅 SADIE II 双耳模式显示）
-    const dataset = el('select', { className: 'set-select' }, ...OPTIONS.joc.dataset.map((name) => el('option', { value: name, textContent: name })));
-    dataset.setAttribute('aria-label', t('set.jocDataset'));
-    dataset.addEventListener('change', () => setJoc({ dataset: dataset.value }));
-    const datasetRow = row(t('set.jocDataset'), t('set.jocDatasetDesc'), dataset);
-    datasetRow.querySelector('.set-desc').append(' ', el('a', {
-      href: 'https://www.york.ac.uk/sadie-project/database.html', target: '_blank', rel: 'noopener noreferrer', textContent: t('set.jocDatasetLink'),
-    }));
-
-    // Dolby Rosella：距离档位（Near / Mid / Far）与 .personalized_headphone 模型（内置 Studio2F 或用户导入的个性化 PHRTF）
+    // Dolby Rosella：距离档位（Near / Mid / Far）与 .personalized_headphone 模型（内置 Studio2F、20 套 SADIE II 转换预设或用户导入的个性化 PHRTF）
     const [rosellaProfile, syncRosellaProfile] = radios(t('set.jocRosellaProfile'),
       OPTIONS.joc.rosellaProfile.map((v) => [v, t(`set.jocRosella.${v}`)]), (v) => setJoc({ rosellaProfile: v }));
     const rosellaProfileRow = row(t('set.jocRosellaProfile'), t('set.jocRosellaProfileDesc'), rosellaProfile);
-    const rosellaName = el('span', { className: 'set-folder-name' });
+    const rosellaCustomOpt = el('option', { value: '__custom__', hidden: true });
+    const rosellaModel = el('select', { className: 'set-select' },
+      rosellaCustomOpt,
+      ...OPTIONS.joc.rosellaModel.map((name) => el('option', {
+        value: name,
+        textContent: name === 'builtin' ? t('set.jocRosellaBuiltinName') : `SADIE II · ${name}`,
+      })));
+    rosellaModel.setAttribute('aria-label', t('set.jocRosellaModel'));
+    rosellaModel.addEventListener('change', () => {
+      if (rosellaModel.value === '__custom__') return;
+      setJoc({ rosellaModel: rosellaModel.value, rosellaCustomName: '' });
+    });
     const rosellaFile = el('input', { type: 'file', accept: '.personalized_headphone,.json,application/json', hidden: true });
     const rosellaImport = el('button', { type: 'button', className: 'set-btn', textContent: t('set.jocRosellaImport') });
     const rosellaReset = el('button', { type: 'button', className: 'set-btn set-btn-plain', textContent: t('set.jocRosellaBuiltin') });
@@ -886,7 +888,10 @@ export function mount({ root, signal, onLangChange, toast }) {
       }
     });
     const rosellaModelRow = row(t('set.jocRosellaModel'), t('set.jocRosellaModelDesc'),
-      el('div', { className: 'set-folder' }, rosellaName, rosellaImport, rosellaReset, rosellaFile));
+      el('div', { className: 'set-folder' }, rosellaModel, rosellaImport, rosellaReset, rosellaFile));
+    rosellaModelRow.querySelector('.set-desc').append(' ', el('a', {
+      href: 'https://www.york.ac.uk/sadie-project/database.html', target: '_blank', rel: 'noopener noreferrer', textContent: t('set.jocDatasetLink'),
+    }));
 
     // Apple 空间音频耳机预设（General / Movie，仅 Apple 模式显示）
     const applePreset = el('select', { className: 'set-select' },
@@ -896,13 +901,12 @@ export function mount({ root, signal, onLangChange, toast }) {
     const applePresetRow = row(t('set.jocApplePreset'), t('set.jocApplePresetDesc'), applePreset);
     const gainRow = row(t('set.jocGain'), t('set.jocGainDesc'), dbInput(t('set.jocGain'), -60, 'gain'));
     playControls.push(({ joc }) => {
-      dataset.value = joc.dataset;
       syncRosellaProfile(joc.rosellaProfile || 'mid');
-      rosellaName.textContent = joc.rosellaCustomName || t('set.jocRosellaBuiltinName');
-      rosellaName.classList.toggle('is-empty', !joc.rosellaCustomName);
+      rosellaCustomOpt.hidden = !joc.rosellaCustomName;
+      if (joc.rosellaCustomName) rosellaCustomOpt.textContent = joc.rosellaCustomName;
+      rosellaModel.value = joc.rosellaCustomName ? '__custom__' : (joc.rosellaModel || 'builtin');
       rosellaReset.hidden = !joc.rosellaCustomName;
       applePreset.value = joc.applePreset;
-      datasetRow.hidden = joc.mode !== 'binaural';
       rosellaProfileRow.hidden = joc.mode !== 'rosella';
       rosellaModelRow.hidden = joc.mode !== 'rosella';
       applePresetRow.hidden = joc.mode !== 'apple';
@@ -910,7 +914,7 @@ export function mount({ root, signal, onLangChange, toast }) {
     });
     const spatialSection = section('spatial', 'set.spatialSection',
       spatialRow, row(t('set.joc'), t('set.jocModeDesc'), mode, { wide: true }),
-      datasetRow, rosellaProfileRow, rosellaModelRow, applePresetRow, gainRow);
+      rosellaProfileRow, rosellaModelRow, applePresetRow, gainRow);
 
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿
     const volume = section('volume', 'set.volume',

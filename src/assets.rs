@@ -122,37 +122,38 @@ pub static ASSETS: &[Asset] = &[
     asset!("flac/init.bin"),
     // EC-3 解码为 PCM（复用纯 Rust 无 FFmpeg 的 joc.wasm）
     asset!("ec3/decode-worker.js"),
-    // JOC 对象渲染（E-AC-3 Dolby Atmos -> Speaker 2.0 / SADIE II 双耳 / Dolby Rosella / Apple 空间音频）：
+    // JOC 对象渲染（E-AC-3 Dolby Atmos -> Speaker 2.0 / Dolby Rosella / Apple 空间音频）：
     // Worker、渲染器（crates/joc-wasm 编译产物）、低延迟输出端（AudioWorklet）、声场界面（按需加载）、
-    // SADIE II 双耳 HRTF 场（Apache-2.0，见 joc/NOTICE.md）、Rosella 内置 PHRTF 调校与 Apple 按预设分拆的紧凑 IR 包
+    // Dolby Rosella 内置 Studio2F 与 20 套 SADIE II 转换 PHRTF（Apache-2.0，见 joc/NOTICE.md）、
+    // 以及 Apple 按预设分拆的紧凑 IR 包
     asset!("joc/decode-worker.js"),
     asset!("joc/joc.wasm"),
     asset!("joc/apple/general.appleir"),
     asset!("joc/apple/movie.appleir"),
     asset!("joc/rosella/builtin.personalized_headphone"),
+    asset!("joc/rosella/D1.personalized_headphone"),
+    asset!("joc/rosella/D2.personalized_headphone"),
+    asset!("joc/rosella/H3.personalized_headphone"),
+    asset!("joc/rosella/H4.personalized_headphone"),
+    asset!("joc/rosella/H5.personalized_headphone"),
+    asset!("joc/rosella/H6.personalized_headphone"),
+    asset!("joc/rosella/H7.personalized_headphone"),
+    asset!("joc/rosella/H8.personalized_headphone"),
+    asset!("joc/rosella/H9.personalized_headphone"),
+    asset!("joc/rosella/H10.personalized_headphone"),
+    asset!("joc/rosella/H11.personalized_headphone"),
+    asset!("joc/rosella/H12.personalized_headphone"),
+    asset!("joc/rosella/H13.personalized_headphone"),
+    asset!("joc/rosella/H14.personalized_headphone"),
+    asset!("joc/rosella/H15.personalized_headphone"),
+    asset!("joc/rosella/H16.personalized_headphone"),
+    asset!("joc/rosella/H17.personalized_headphone"),
+    asset!("joc/rosella/H18.personalized_headphone"),
+    asset!("joc/rosella/H19.personalized_headphone"),
+    asset!("joc/rosella/H20.personalized_headphone"),
     asset!("joc/output-worklet.js"),
     asset!("joc/scene.mjs"),
     asset!("joc/galaxy-buds.mjs"),
-    asset!("joc/hrtf/D1.jochrtf"),
-    asset!("joc/hrtf/D2.jochrtf"),
-    asset!("joc/hrtf/H3.jochrtf"),
-    asset!("joc/hrtf/H4.jochrtf"),
-    asset!("joc/hrtf/H5.jochrtf"),
-    asset!("joc/hrtf/H6.jochrtf"),
-    asset!("joc/hrtf/H7.jochrtf"),
-    asset!("joc/hrtf/H8.jochrtf"),
-    asset!("joc/hrtf/H9.jochrtf"),
-    asset!("joc/hrtf/H10.jochrtf"),
-    asset!("joc/hrtf/H11.jochrtf"),
-    asset!("joc/hrtf/H12.jochrtf"),
-    asset!("joc/hrtf/H13.jochrtf"),
-    asset!("joc/hrtf/H14.jochrtf"),
-    asset!("joc/hrtf/H15.jochrtf"),
-    asset!("joc/hrtf/H16.jochrtf"),
-    asset!("joc/hrtf/H17.jochrtf"),
-    asset!("joc/hrtf/H18.jochrtf"),
-    asset!("joc/hrtf/H19.jochrtf"),
-    asset!("joc/hrtf/H20.jochrtf"),
     // MV 播放器（播放列表与选轨、播放与下载、CEA-608 字幕），以及电台：直播电台与广播单集的 HLS 播放与下载
     asset!("mv/hls.mjs"),
     asset!("mv/engine.mjs"),
@@ -598,7 +599,7 @@ mod tests {
         assert_eq!(mime_of("mv/engine.mjs"), JS);
         assert_eq!(mime_of("mv/style.css"), CSS);
         assert_eq!(mime_of("decrypt/hook.wasm"), WASM);
-        assert_eq!(mime_of("joc/hrtf/D1.jochrtf"), BIN);
+        assert_eq!(mime_of("joc/rosella/D1.personalized_headphone"), BIN);
         assert_eq!(mime_of("flac/init.bin"), BIN);
     }
 
@@ -633,7 +634,7 @@ mod tests {
     #[test]
     fn relative_references_resolve() {
         let urls: HashSet<&str> = ASSETS.iter().map(|a| a.url).collect();
-        let relative = Regex::new(r#"['"](\.\.?/[A-Za-z0-9_./-]+\.(?:mjs|js|css|html|wasm|bin|jochrtf))['"]"#).unwrap();
+        let relative = Regex::new(r#"['"](\.\.?/[A-Za-z0-9_./-]+\.(?:mjs|js|css|html|wasm|bin|personalized_headphone|appleir))['"]"#).unwrap();
         for asset in std::iter::once(&APP_HTML).chain(ASSETS) {
             if ![HTML, JS, CSS].contains(&asset.mime) {
                 continue;

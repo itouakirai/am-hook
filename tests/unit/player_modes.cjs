@@ -22,24 +22,22 @@ test('EC-3 selects PCM when native playback is unavailable', () => {
   assert.deepEqual(detectModes('ec-3'), ['ec3']);
 });
 
-test('JOC object rendering comes first for EC-3 when enabled: Apple Spatial, Dolby Rosella, SADIE II binaural, Speaker 2.0, then the usual modes', () => {
+test('JOC object rendering comes first for EC-3 when enabled: Apple Spatial, Dolby Rosella, Speaker 2.0, then the usual modes', () => {
   global.Worker = function Worker() {};
   global.AudioContext = function AudioContext() {};
   global.AmDecrypt = { supported: () => true };
   global.MediaSource = { isTypeSupported: () => true };
-  let settings = { mode: 'apple', gain: 0, dataset: 'D2', rosellaProfile: 'mid', applePreset: 'General' };
+  let settings = { mode: 'apple', gain: 0, rosellaModel: 'builtin', rosellaProfile: 'mid', applePreset: 'General' };
   useJocSettings({ get: () => settings, set: () => {} });
   try {
-    assert.deepEqual(detectModes('ec-3'), ['apple', 'rosella', 'jocbin', 'joc2', 'mse', 'ec3']);
+    assert.deepEqual(detectModes('ec-3'), ['apple', 'rosella', 'joc2', 'mse', 'ec3']);
     // Spatial engines only apply to E-AC-3 (Dolby Atmos), never ALAC or stereo AAC
     assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
     assert.deepEqual(detectModes('mp4a.40.2'), ['mse']);
     settings = { ...settings, mode: 'rosella' };
-    assert.deepEqual(detectModes('ec-3'), ['rosella', 'jocbin', 'joc2', 'mse', 'ec3']);
+    assert.deepEqual(detectModes('ec-3'), ['rosella', 'joc2', 'mse', 'ec3']);
     assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
     assert.deepEqual(detectModes('mp4a.40.2'), ['mse']);
-    settings = { ...settings, mode: 'binaural' };
-    assert.deepEqual(detectModes('ec-3'), ['jocbin', 'joc2', 'mse', 'ec3']);
     settings = { ...settings, mode: 'speaker' };
     assert.deepEqual(detectModes('ec-3'), ['joc2', 'mse', 'ec3']);
     assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
@@ -62,7 +60,7 @@ test('the queue prefers Dolby Atmos over ALAC only while JOC rendering is on', (
   ];
   const order = () => sortVariants(variants).map((v) => v.group_id.split('-')[1]);
   assert.deepEqual(order(), ['alac', 'atmos', 'stereo']);
-  useJocSettings({ get: () => ({ mode: 'speaker', gain: 0, dataset: 'D2' }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'speaker', gain: 0, rosellaModel: 'builtin' }), set: () => {} });
   try {
     assert.deepEqual(order(), ['atmos', 'alac', 'stereo']);
   } finally {
@@ -98,21 +96,14 @@ test('the playback quality setting picks the tier, falls back down, and gates Do
   assert.equal(pick('high', 'always'), 'audio-atmos-2768');
   assert.equal(pick('efficient', 'always'), 'audio-HE-stereo-64');
   assert.equal(pick('hires', 'auto'), 'audio-alac-stereo-192000-24');
-  useJocSettings({ get: () => ({ mode: 'apple', gain: 0, dataset: 'D2', applePreset: 'General' }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'apple', gain: 0, rosellaModel: 'builtin', applePreset: 'General' }), set: () => {} });
   try {
     assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');
     assert.equal(pick('hires', 'off'), 'audio-alac-stereo-192000-24');
   } finally {
     useJocSettings(null);
   }
-  useJocSettings({ get: () => ({ mode: 'rosella', gain: 0, dataset: 'D2', rosellaProfile: 'mid' }), set: () => {} });
-  try {
-    assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');
-    assert.equal(pick('hires', 'off'), 'audio-alac-stereo-192000-24');
-  } finally {
-    useJocSettings(null);
-  }
-  useJocSettings({ get: () => ({ mode: 'binaural', gain: 0, dataset: 'D2' }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'rosella', gain: 0, rosellaModel: 'D2', rosellaProfile: 'mid' }), set: () => {} });
   try {
     assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');
     assert.equal(pick('hires', 'off'), 'audio-alac-stereo-192000-24');
@@ -129,7 +120,7 @@ test('the non-spatial volume trim attenuates only the audio element and never sp
     volume: 0.8, audio: { volume: 1 }, pcm: null, current: { codecs: 'alac' }, mixGain: 1, mixer: { volumeChanged() {} },
   });
   const apply = () => player.applyVolume();
-  useJocSettings({ get: () => ({ mode: 'binaural', gain: 0, dataset: 'D2', stereoGain: -6 }), set: () => {} });
+  useJocSettings({ get: () => ({ mode: 'rosella', gain: 0, rosellaModel: 'D2', stereoGain: -6 }), set: () => {} });
   try {
     apply();
     assert.ok(Math.abs(player.audio.volume - 0.8 * 10 ** (-6 / 20)) < 1e-9);

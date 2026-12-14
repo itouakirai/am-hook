@@ -14,9 +14,8 @@ headphone/speaker output in pure Rust with **no FFmpeg dependency**:
   dependent substreams, CRC checking, HMAC-SHA256 EMDF protection, deferred
   DRC/dialnorm gain history, JOC metadata-loss recovery, and standalone E-AC-3
   PCM decoding (`ec3_*` exports).
-- **Speaker 2.0, SADIE II binaural, and Dolby Rosella renderers**
-  (`crates/joc-core/src/speaker.rs`, `binaural.rs`, `sofa_binaural.rs`,
-  `rosella*.rs`, `oamd.rs`, `timeline.rs`): from
+- **Speaker 2.0 and Dolby Rosella renderers**
+  (`crates/joc-core/src/speaker.rs`, `rosella*.rs`, `oamd.rs`, `timeline.rs`): from
   [am-hook-joc](https://github.com/TheM14/am-hook-joc) /
   [JustOneCacophony](https://github.com/TheM14/JustOneCacophony) by TheM14,
   available under AGPL-3.0-only or MIT (`crates/joc-core/LICENSE`).
@@ -37,12 +36,14 @@ stores only the data required by the Atmos 7.1.4 headphone path: pre-parsed
 multichannel and dynamics preset parameters, deduplicated L/R mirror HRIRs
 (`HRIR_General`), BRIRs, late reverb IRs, and `u16` triangulation vertices.
 
-## HRTF fields
+## Rosella PHRTF & SADIE II presets
 
-`hrtf/*.jochrtf` are head-related transfer function fields compiled by
-am-hook-joc's `tools/compile_hrtf.py` from the SOFA files of the
-[SADIE II database](https://www.york.ac.uk/sadie-project/database.html)
-(AudioLab, University of York): the dummy heads D1 and D2 and the subjects
-H3-H20. The database is licensed under the Apache License 2.0
-(<https://www.apache.org/licenses/LICENSE-2.0>), and the compiled fields remain
-under that license.
+`rosella/builtin.personalized_headphone` is the built-in Studio2F Dolby Rosella
+tuning. `rosella/D1.personalized_headphone`, `D2`, and `H3`-`H20` are the 20
+subjects from the [SADIE II database](https://www.york.ac.uk/sadie-project/database.html)
+(AudioLab, University of York: dummy heads D1/D2 and human subjects H3-H20)
+converted into standard `.personalized_headphone` models paired with the
+Studio2F room model (diffuse-field equalized, duplex-theory real high-band
+magnitudes, and per-subject ITD fit). The SADIE II database is licensed under
+the Apache License 2.0 (<https://www.apache.org/licenses/LICENSE-2.0>), and the
+converted presets remain under that license.

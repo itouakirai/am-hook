@@ -72,7 +72,7 @@ Paths under `web/` are served at `/assets/<same path>`, so a URL in the browser'
 | ALAC end-tag repair and ALAC check | `alac-check.mjs`, `views/alac-check-dialog.mjs`, `flac/` | `crates/am-alac`, `crates/am-flac-wasm` (`analysis.rs`) |
 | Album region check | `views/region-check-dialog.mjs` (opened from `views/album.mjs`) | only `/amp/v1/catalog` (`src/amp.rs`, `serverless/core.mjs`) |
 | ALAC-to-FLAC and EC-3 PCM fallbacks | `flac/`, `ec3/`, engines in `player/player.js` | `crates/am-flac-wasm`, `crates/joc-core` (`eac3_dec`) |
-| Dolby Atmos object rendering (JOC) | `joc/` (worker, worklet, scene, Galaxy Buds head tracking `galaxy-buds.mjs`, SADIE II HRTFs, built-in Rosella PHRTF and Apple preset packs `apple/*.appleir`), `JocEngine` / `JocLiveEngine` in `player/player.js` | `crates/joc-core`, `crates/joc-wasm` |
+| Dolby Atmos object rendering (JOC) | `joc/` (worker, worklet, scene, Galaxy Buds head tracking `galaxy-buds.mjs`, Rosella Studio2F + 20 SADIE II PHRTF presets `rosella/*.personalized_headphone`, and Apple preset packs `apple/*.appleir`), `JocEngine` / `JocLiveEngine` in `player/player.js` | `crates/joc-core`, `crates/joc-wasm` |
 | AutoMix and crossfades | `player/automix.js` (planning), `Mixer` / `Voice` in `player/player.js` | — |
 | Music videos | `mv/` (playlists, engine, captions), `views/mv.mjs`, `media/` | `src/handlers.rs` (`/parse/mv*`, `/mv/*`), `crates/am-media` (PlayReady, CENC/CBCS, mux, defrag, captions) |
 | For You (Home) | `views/browse.mjs` (`for-you` page, `renderReco`, `posterCard`), `station.mjs` (`recommendations`), entry brick `views/categories.mjs` (`forYouBrick`) | `src/amp.rs` (`station_recommendation*`), `serverless/core.mjs` |
@@ -126,7 +126,7 @@ web/                   Browser app: embedded into the binary, served at /assets/
                        (MVs, stations, AAC-LC songs, song downloads)
   flac/                ALAC-to-FLAC transcoding worker, flac.wasm, the FLAC init segment
   ec3/                 EC-3 PCM fallback: decode worker (reuses pure-Rust E-AC-3 decoder in joc.wasm)
-  joc/                 Dolby Atmos objects (JOC): decode worker, joc.wasm, AudioWorklet output, spatial scene, hrtf/ (SADIE II), rosella/ (built-in PHRTF), apple/ (Apple Spatial preset packs)
+  joc/                 Dolby Atmos objects (JOC): decode worker, joc.wasm, AudioWorklet output, spatial scene, rosella/ (Studio2F + 20 SADIE II PHRTFs), apple/ (Apple Spatial preset packs)
   mv/                  MV playlists and track choice (hls.mjs), playback and download (engine.mjs), CEA-608 captions,
                        station HLS (radio.mjs), styles
   download/            Batch downloads: manager (downloads.mjs), download center (center.mjs), iTunes tags, ZIP, file names,
@@ -145,7 +145,7 @@ crates/
   am-media/            Browser media core: PlayReady, Widevine, CENC/CBCS, caption repair, MP4 muxing and defrag
   am-media-wasm/       Browser C ABI of am-media (-> web/media/media.wasm)
   temari/              Vendored Temari FairPlay decryption
-  joc-core/            FFmpeg-free E-AC-3 decoder, protected EMDF, JOC object reconstruction, Speaker 2.0, SADIE II binaural, Dolby Rosella and Apple Spatial headphone rendering
+  joc-core/            FFmpeg-free E-AC-3 decoder, protected EMDF, JOC object reconstruction, Speaker 2.0, Dolby Rosella and Apple Spatial headphone rendering
   joc-wasm/            Browser C ABI of joc-core (-> web/joc/joc.wasm)
 serverless/            Serverless backend: core.mjs (counterpart of amp.rs and handlers.rs), cloudflare.mjs (Worker entry)
 api/handler.mjs        Vercel Edge Function entry (the directory name is fixed by Vercel)

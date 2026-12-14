@@ -17,7 +17,7 @@ cargo build --release
 | `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm` 与 `joc.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；temari、AES 与 joc-core 是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <typescript 包路径>` |
 | `lyrics/amll-core.mjs`、`lyrics/amll.css` | `@applemusic-like-lyrics/core`，见 [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules 路径>` |
-| `joc/hrtf/*.jochrtf` | SADIE II 的 SOFA 文件，由 am-hook-joc 编译 | 本仓库不重新生成，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
+| `joc/rosella/*.personalized_headphone` | Studio2F 默认调校 + 转为 Rosella 格式的 20 套 SADIE II 受试者 | 直接提交，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
 | `joc/apple/*.appleir` | Apple 空间音频 `.ir` / `.aupreset` 预设资源 | `node scripts/pack-apple-ir.mjs <资源目录> web/joc/apple` |
 
 serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）只需要 Node，按同一张资源表生成 `dist/`。

@@ -147,9 +147,9 @@ export const OPTIONS = {
   },
   // JOC 对象渲染（E-AC-3 Dolby Atmos，player.js 的 JocEngine）：off 为浏览器自己的解码（MSE / 内置 EC-3 PCM）
   joc: {
-    mode: ['off', 'speaker', 'binaural', 'rosella', 'apple'],
-    // SADIE II 双耳渲染的 HRTF：约克大学 SADIE II 数据库的 20 位受试者（web/joc/hrtf/*.jochrtf）
-    dataset: ['D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'],
+    mode: ['off', 'speaker', 'rosella', 'apple'],
+    // Dolby Rosella 内置模型：杜比官方 Studio2F（builtin）+ 转为 Rosella 格式的 20 套 SADIE II 受试者（web/joc/rosella/*.personalized_headphone）
+    rosellaModel: ['builtin', 'D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'],
     // Dolby Rosella 距离档位（对应模型内的 Near / Mid / Far 房间耦合参数）
     rosellaProfile: ['near', 'mid', 'far'],
     // Apple 空间音频的耳机脉冲响应预设（仅用于 Atmos E-AC-3）
@@ -245,9 +245,9 @@ export const DEFAULTS = {
     mode: 'off',
     // 输出衰减（dB，-60–0）：15 个对象叠加可能超过满刻度，削波时播放器会提示
     gain: 0,
-    dataset: 'D2',
+    rosellaModel: 'builtin',
     rosellaProfile: 'mid',
-    // 用户导入的自定义 .personalized_headphone 展示名（空字符串表示使用内置 Studio2F 默认调校）
+    // 用户导入的自定义 .personalized_headphone 展示名（非空时覆盖 rosellaModel 预设）
     rosellaCustomName: '',
     // 自定义模型变更计数，供播放器判断是否需要重新打开渲染器
     rosellaRev: 0,
@@ -295,10 +295,13 @@ function clean(section, raw) {
     };
   }
   if (section === 'joc') {
+    // 兼容旧版本：曾选过 SADIE II 双耳（mode = 'binaural'）的用户平滑迁移到 Dolby Rosella，并保留其选中的受试者头模
+    const migratedMode = r.mode === 'binaural' ? 'rosella' : r.mode;
+    const rawModel = r.rosellaModel ?? (r.mode === 'binaural' ? r.dataset : undefined);
     return {
-      mode: oneOf(r.mode, OPTIONS.joc.mode, d.mode),
+      mode: oneOf(migratedMode, OPTIONS.joc.mode, d.mode),
       gain: int(r.gain, -60, 0, d.gain),
-      dataset: oneOf(r.dataset, OPTIONS.joc.dataset, d.dataset),
+      rosellaModel: oneOf(rawModel, OPTIONS.joc.rosellaModel, d.rosellaModel),
       rosellaProfile: oneOf(r.rosellaProfile, OPTIONS.joc.rosellaProfile, d.rosellaProfile),
       rosellaCustomName: typeof r.rosellaCustomName === 'string' ? r.rosellaCustomName.trim().slice(0, 120) : d.rosellaCustomName,
       rosellaRev: int(r.rosellaRev, 0, 1e9, d.rosellaRev),

@@ -6,13 +6,12 @@
 //! and supports the same interactive 3D controls (head rotation, walk, focus, height, per-object
 //! solo/mute) and 8-slot crossfade as [`crate::binaural::BinauralRuntime`].
 
-use crate::binaural::{Controls, Scene};
+use crate::binaural::{self, Complex, Controls, RoomConstants, Scene};
 use crate::oamd::OamdUpdate;
 use crate::rosella_filterbank::{
     RosellaFilterbank, BANDS as QMF_BANDS, HYBRID_BANDS, LATENCY_SAMPLES as ROSELLA_LATENCY,
 };
 use crate::rosella_model::{RosellaDistanceProfile, RosellaModel};
-use crate::sofa_binaural::{self, Complex, RoomConstants};
 use crate::timeline::OamdPositionTimeline;
 use crate::{fail, ErrorKind, Result, BINAURAL_BLOCK_SAMPLES, FRAME_SAMPLES};
 
@@ -935,7 +934,7 @@ impl RosellaRuntime {
     }
 
     pub fn set_controls(&mut self, controls: &Controls) {
-        // Clamp walk identically to `sofa_binaural::BinauralRenderer` (default 18x18x14 m room).
+        // Clamp walk identically to the default 18x18x14 m room.
         let room = RoomConstants::default();
         let mut clamped_walk = [0.0f64; 3];
         for axis in 0..3 {
@@ -1055,7 +1054,7 @@ impl RosellaRuntime {
         if focus == 0.0 {
             return 1.0;
         }
-        let offset = sofa_binaural::source_offset(position, self.binaural_profile);
+        let offset = binaural::source_offset(position, self.binaural_profile);
         let walk = self.controls.walk;
         let vector = [offset[0] - walk[0], offset[1] - walk[1], offset[2] - walk[2]];
         let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
@@ -1264,7 +1263,7 @@ impl RosellaRuntime {
 mod tests {
     use super::*;
     use crate::rosella_model::load_personalized_headphone;
-    use crate::sofa_binaural::head_rotation;
+    use crate::binaural::head_rotation;
 
     const BUILTIN_PHRTF: &[u8] =
         include_bytes!("../../../web/joc/rosella/builtin.personalized_headphone");

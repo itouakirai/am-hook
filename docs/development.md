@@ -17,7 +17,7 @@ The binary is written to `target/release/am-hook` (`am-hook.exe` on Windows). Al
 | `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm`, `joc/joc.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm`, `crates/joc-wasm` (and the crates they use) | `rustup target add wasm32-unknown-unknown` and [binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` (or `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`), then `scripts/build-wasm.sh`. `hook.wasm`, `media.wasm` and `joc.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; temari, AES and joc-core stay at `opt-level` 3 because they are hot paths). Commit only `wasm-opt`-optimized output |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <path-to-typescript-package>` |
 | `lyrics/amll-core.mjs`, `lyrics/amll.css` | `@applemusic-like-lyrics/core`, see [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules>` |
-| `joc/hrtf/*.jochrtf` | SADIE II SOFA files, compiled by am-hook-joc | Not rebuilt here, see [joc/NOTICE.md](../web/joc/NOTICE.md) |
+| `joc/rosella/*.personalized_headphone` | Studio2F default + 20 SADIE II subjects converted to Rosella | Committed directly, see [joc/NOTICE.md](../web/joc/NOTICE.md) |
 | `joc/apple/*.appleir` | Apple Spatial `.ir` / `.aupreset` assets | `node scripts/pack-apple-ir.mjs <assets-dir> web/joc/apple` |
 
 The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) needs only Node and writes `dist/` from the same asset table.

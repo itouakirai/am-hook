@@ -9,7 +9,7 @@ description = "E-AC-3 JOC (Dolby Atmos) object reconstruction and stereo renderi
 # 浏览器构建见 crates/joc-wasm（scripts/build-wasm.sh -> web/joc/joc.wasm）
 
 [dependencies]
-# .jochrtf 是 .npy 成员组成的 ZIP
+# Apple .appleir 预设包的 raw deflate 解压
 flate2 = "1"
-# .jochrtf 头部的负载摘要
+# 受保护 EMDF 的 HMAC-SHA256 校验与 .appleir 负载摘要
 sha2 = "0.10"

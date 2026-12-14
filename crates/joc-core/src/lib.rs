@@ -7,8 +7,8 @@
 //!                   ├──> 受保护 EMDF 校验 ──> ID14（JOC 参数）+ ID11（OAM / OAMD）
 //!                   └──> PR #18 JOC 64 带 QMF 16 路对象重建（含元数据丢失恢复）
 //!                                             │
-//!              ┌──────────────────┬───────────┴──────────┬──────────────────┐
-//!         Speaker 2.0        SADIE II 双耳          Dolby Rosella      Apple 空间音频
+//!              ┌─────────────────────────┼─────────────────────────┐
+//!         Speaker 2.0               Dolby Rosella             Apple 空间音频
 //! ```
 
 // 保留 DSP 循序求值与浮点运算顺序，避免迭代器改写引入数值偏差。
@@ -20,19 +20,14 @@ pub mod bits;
 pub mod eac3_dec;
 pub mod emdf_v2;
 pub mod joc_dec;
-pub mod jochrtf;
 pub mod json;
-pub mod npy;
 pub mod oamd;
 pub mod rosella;
 pub mod rosella_filterbank;
 pub mod rosella_model;
-pub mod sofa_binaural;
 pub mod speaker;
 pub mod stream;
-pub mod tables_kernels;
 pub mod timeline;
-pub mod zip;
 
 pub const FRAME_SAMPLES: usize = 1536;
 pub const TIMESLOTS: usize = 24;

@@ -6,17 +6,17 @@
 //! harness from the same sources; the browser build must produce the same
 //! samples, so any change to the DSP shows up here first.
 
-use joc_core::binaural::{Controls, Scene};
+use joc_core::binaural::{head_rotation, Controls, Scene};
 use joc_core::rosella_filterbank::LATENCY_SAMPLES as ROSELLA_LATENCY;
-use joc_core::sofa_binaural::head_rotation;
 use joc_core::stream::{BinauralProfile, Mode, Stream, StreamConfig};
 use joc_core::FRAME_SAMPLES;
 use sha2::{Digest, Sha256};
 
 const EAC3: &[u8] = include_bytes!("fixtures/joc_fixture.eac3");
-const D2: &[u8] = include_bytes!("../../../web/joc/hrtf/D2.jochrtf");
 const BUILTIN_ROSELLA: &[u8] =
     include_bytes!("../../../web/joc/rosella/builtin.personalized_headphone");
+const SADIE_D2_ROSELLA: &[u8] =
+    include_bytes!("../../../web/joc/rosella/D2.personalized_headphone");
 const APPLE_GENERAL: &[u8] = include_bytes!("../../../web/joc/apple/general.appleir");
 const APPLE_MOVIE: &[u8] = include_bytes!("../../../web/joc/apple/movie.appleir");
 const CHANNELS: usize = 6;
@@ -24,7 +24,6 @@ const TONES_HZ: [f64; 6] = [440.0, 554.0, 659.0, 880.0, 110.0, 55.0];
 const AMPLITUDE: f64 = 0.08;
 
 const SPEAKER_SHA256: &str = "6cc8dbbb89c34e2bdf1fd08d024d29ec5c9dc15a99835cf93164e1b8bca73ecd";
-const BINAURAL_SHA256: &str = "88706ad9759e799efecfeeedddc768ef0b05f1ced32c8ee1ce6256f95976b3d8";
 
 fn frames() -> Vec<&'static [u8]> {
     let mut out = Vec::new();
@@ -122,35 +121,16 @@ fn speaker_matches_the_reference() {
 }
 
 #[test]
-fn binaural_matches_the_reference() {
+fn rosella_reset_starts_from_a_clean_state() {
     on_big_stack(|| {
-        let out = render(Mode::Binaural, Some(D2), false, false);
-        // The kernel's 961-sample latency is trimmed at the start.
-        assert_eq!(out.len(), (24 * FRAME_SAMPLES - joc_core::BINAURAL_LATENCY_SAMPLES) * 2);
-        assert_eq!(digest(&out), BINAURAL_SHA256);
-        let p = peak(&out);
-        assert!(p > 0.05 && p < 1.5, "binaural peak={p}");
-        assert_eq!(digest(&render(Mode::Binaural, Some(D2), true, false)), BINAURAL_SHA256);
-    });
-}
-
-#[test]
-fn binaural_flush_completes_the_programme_and_adds_the_room_tail() {
-    on_big_stack(|| {
-        let programme = render(Mode::Binaural, Some(D2), true, false);
-        let finished = render(Mode::Binaural, Some(D2), true, true);
-        assert!(finished.len() >= 24 * FRAME_SAMPLES * 2, "flush returns the held-back latency");
-        assert_eq!(&finished[..programme.len()], &programme[..]);
-        peak(&finished);
-    });
-}
-
-#[test]
-fn reset_starts_from_a_clean_state() {
-    on_big_stack(|| {
+        let expected = digest(&render(Mode::Rosella, Some(SADIE_D2_ROSELLA), true, false));
         let frames = frames();
         let bed = bed(frames.len());
-        let config = StreamConfig { mode: Mode::Binaural, hrtf: Some(D2.to_vec()), ..StreamConfig::default() };
+        let config = StreamConfig {
+            mode: Mode::Rosella,
+            hrtf: Some(SADIE_D2_ROSELLA.to_vec()),
+            ..StreamConfig::default()
+        };
         let mut stream = Stream::new(config).expect("open");
         for (index, frame) in frames.iter().take(10).enumerate() {
             stream.push_eac3(frame).expect("push_eac3");
@@ -176,15 +156,19 @@ fn reset_starts_from_a_clean_state() {
                 out.extend_from_slice(&buffer[..count * 2]);
             }
         }
-        assert_eq!(digest(&out), BINAURAL_SHA256);
+        assert_eq!(digest(&out), expected);
     });
 }
 
-/// Renders the fixture with interactive controls set before the first frame.
+/// Renders the fixture with interactive controls set before the first frame (Dolby Rosella).
 fn render_with(controls: &Controls) -> (Vec<f32>, Vec<Scene>) {
     let frames = frames();
     let bed = bed(frames.len());
-    let config = StreamConfig { mode: Mode::Binaural, hrtf: Some(D2.to_vec()), ..StreamConfig::default() };
+    let config = StreamConfig {
+        mode: Mode::Rosella,
+        hrtf: Some(SADIE_D2_ROSELLA.to_vec()),
+        ..StreamConfig::default()
+    };
     let mut stream = Stream::new(config).expect("open");
     stream.set_controls(controls);
     let mut out = Vec::new();
@@ -196,7 +180,7 @@ fn render_with(controls: &Controls) -> (Vec<f32>, Vec<Scene>) {
             .push_pcm(&bed[index * FRAME_SAMPLES * CHANNELS..(index + 1) * FRAME_SAMPLES * CHANNELS], CHANNELS)
             .expect("push_pcm");
         stream.flush_pending().expect("flush_pending");
-        scenes.push(stream.take_scene().expect("binaural scene"));
+        scenes.push(stream.take_scene().expect("rosella scene"));
         loop {
             let count = stream.pull(&mut buffer, 4096).expect("pull");
             if count == 0 {
@@ -211,9 +195,9 @@ fn render_with(controls: &Controls) -> (Vec<f32>, Vec<Scene>) {
 #[test]
 fn default_controls_keep_the_reference_output() {
     on_big_stack(|| {
+        let baseline = digest(&render(Mode::Rosella, Some(SADIE_D2_ROSELLA), true, false));
         let (out, scenes) = render_with(&Controls::default());
-        assert_eq!(digest(&out), BINAURAL_SHA256);
-        // The scene follows the programme: the tone bed is audible and the objects have positions
+        assert_eq!(digest(&out), baseline);
         let last = scenes.last().expect("scenes");
         assert!(last.levels.iter().any(|level| *level > 1e-3), "levels: {:?}", last.levels);
         assert!(last.positions.iter().all(|p| p.iter().all(|v| v.is_finite() && v.abs() <= 1.0)));
@@ -223,6 +207,7 @@ fn default_controls_keep_the_reference_output() {
 #[test]
 fn controls_change_the_render() {
     on_big_stack(|| {
+        let baseline = digest(&render(Mode::Rosella, Some(SADIE_D2_ROSELLA), true, false));
         let muted = Controls { gains: [0.0; 16], ..Controls::default() };
         let (out, _) = render_with(&muted);
         assert!(peak(&out) < 1e-6, "every source muted: peak {}", peak(&out));
@@ -235,11 +220,15 @@ fn controls_change_the_render() {
             ..Controls::default()
         };
         let (out, _) = render_with(&turned);
-        assert_ne!(digest(&out), BINAURAL_SHA256);
+        assert_ne!(digest(&out), baseline);
         assert!(peak(&out) > 0.01 && peak(&out) < 2.0, "peak {}", peak(&out));
 
         // A walk outside the room is kept inside it
-        let config = StreamConfig { mode: Mode::Binaural, hrtf: Some(D2.to_vec()), ..StreamConfig::default() };
+        let config = StreamConfig {
+            mode: Mode::Rosella,
+            hrtf: Some(SADIE_D2_ROSELLA.to_vec()),
+            ..StreamConfig::default()
+        };
         let mut stream = Stream::new(config).expect("open");
         stream.set_controls(&Controls { walk: [100.0, -100.0, f64::NAN], ..Controls::default() });
         let walk = stream.controls().expect("controls").walk;
@@ -248,13 +237,16 @@ fn controls_change_the_render() {
 }
 
 #[test]
-fn every_shipped_field_renders() {
-    let names = ["D1", "D2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12", "H13", "H14", "H15", "H16", "H17", "H18", "H19", "H20"];
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/joc/hrtf");
+fn every_shipped_rosella_model_renders() {
+    let names = [
+        "builtin", "D1", "D2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10",
+        "H11", "H12", "H13", "H14", "H15", "H16", "H17", "H18", "H19", "H20",
+    ];
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/joc/rosella");
     on_big_stack(move || {
         for name in names {
-            let bytes = std::fs::read(format!("{root}/{name}.jochrtf")).expect(name);
-            let config = StreamConfig { mode: Mode::Binaural, hrtf: Some(bytes), ..StreamConfig::default() };
+            let bytes = std::fs::read(format!("{root}/{name}.personalized_headphone")).expect(name);
+            let config = StreamConfig { mode: Mode::Rosella, hrtf: Some(bytes), ..StreamConfig::default() };
             let mut stream = Stream::new(config).expect(name);
             let frames = frames();
             let bed = bed(4);

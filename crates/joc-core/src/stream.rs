@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 
 use crate::apple::AppleRuntime;
-use crate::binaural::{BinauralRuntime, Controls, Scene};
+use crate::binaural::{Controls, Scene};
 use crate::eac3_dec::{
     parse_frame_header, verify_frame_crc, EncodedSubstreamFrame, NativeTimeSlicePcmDecoder,
     SubstreamIdentity, TimeSliceCollector, TimeSliceStatus,
@@ -21,7 +21,6 @@ use crate::emdf_v2::{
 use crate::joc_dec::{
     decode_parameter_frame, JocPcmReconstructor, JocPcmRecovery, ParameterFrame, PcmRoute,
 };
-use crate::jochrtf::{self, Field};
 use crate::oamd::{self, OamdUpdate};
 use crate::rosella::RosellaRuntime;
 use crate::rosella_model;
@@ -31,7 +30,6 @@ use crate::{fail, ErrorKind, Result, FRAME_SAMPLES, OUTPUT_CHANNELS};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Speaker20,
-    Binaural,
     Rosella,
     Apple,
     /// 输出重建后的 16 路对象平面浮点（`[16][1536]`），供比对工具使用。
@@ -51,7 +49,7 @@ pub struct StreamConfig {
     pub object_delay_samples: u32,
     pub tail_seconds: f64,
     pub binaural_profile: BinauralProfile,
-    /// 耳机渲染模型字节（`.jochrtf` / `.personalized_headphone` / `.appleir`）；Speaker 2.0 可为空。
+    /// 耳机渲染模型字节（`.personalized_headphone` / `.appleir`）；Speaker 2.0 可为空。
     pub hrtf: Option<Vec<u8>>,
 }
 
@@ -133,7 +131,6 @@ pub struct Stream {
     fixture_last_objects: usize,
     // ---- 共享对象与下游渲染器 ----
     speaker: Speaker20,
-    binaural: Option<BinauralRuntime>,
     rosella: Option<RosellaRuntime>,
     apple: Option<AppleRuntime>,
     objects16: Vec<f32>,
@@ -146,22 +143,6 @@ pub struct Stream {
 impl Stream {
     pub fn new(config: StreamConfig) -> Result<Self> {
         let gain = 10f64.powf(config.gain_db / 20.0) as f32;
-        let binaural = if config.mode == Mode::Binaural {
-            let Some(bytes) = config.hrtf.as_deref() else {
-                return fail(
-                    ErrorKind::HrtfNotFound,
-                    "render",
-                    "binaural playback needs a compiled .jochrtf file",
-                );
-            };
-            let field: Field = jochrtf::load_jochrtf(bytes)?;
-            let kernels = jochrtf::builtin_kernels();
-            let mut runtime = BinauralRuntime::new();
-            runtime.open(&field, &kernels, config.binaural_profile as u32)?;
-            Some(runtime)
-        } else {
-            None
-        };
         let rosella = if config.mode == Mode::Rosella {
             let Some(bytes) = config.hrtf.as_deref() else {
                 return fail(
@@ -207,7 +188,6 @@ impl Stream {
             fixture_reconstructor: JocPcmReconstructor::new(),
             fixture_last_objects: 0,
             speaker: Speaker20::new(),
-            binaural,
             rosella,
             apple,
             objects16: vec![0.0; OUTPUT_CHANNELS * FRAME_SAMPLES],
@@ -230,9 +210,6 @@ impl Stream {
 
     /// 交互式双耳控制（头部朝向、听者站位、聚焦、高度与 16 路独奏/静音增益）；Speaker 2.0 忽略。
     pub fn set_controls(&mut self, controls: &Controls) {
-        if let Some(binaural) = self.binaural.as_mut() {
-            binaural.set_controls(controls);
-        }
         if let Some(rosella) = self.rosella.as_mut() {
             rosella.set_controls(controls);
         }
@@ -242,9 +219,6 @@ impl Stream {
     }
 
     pub fn controls(&self) -> Option<Controls> {
-        if let Some(binaural) = self.binaural.as_ref() {
-            return Some(binaural.controls());
-        }
         if let Some(rosella) = self.rosella.as_ref() {
             return Some(rosella.controls());
         }
@@ -276,9 +250,6 @@ impl Stream {
     }
 
     pub fn take_scene(&mut self) -> Option<Scene> {
-        if let Some(binaural) = self.binaural.as_mut() {
-            return Some(binaural.take_scene());
-        }
         self.rosella.as_mut().map(RosellaRuntime::take_scene)
     }
 
@@ -305,9 +276,6 @@ impl Stream {
         self.objects_queue.clear();
         self.objects16.fill(0.0);
         self.speaker.reset();
-        if let Some(binaural) = self.binaural.as_mut() {
-            binaural.reset();
-        }
         if let Some(rosella) = self.rosella.as_mut() {
             rosella.reset();
         }
@@ -494,7 +462,7 @@ impl Stream {
             return Ok(());
         }
 
-        // Speaker 2.0 / SADIE II / Dolby Rosella / Objects16
+        // Speaker 2.0 / Dolby Rosella / Objects16
         self.objects16.fill(0.0);
         if !silence {
             let copy_n = self.objects16.len().min(recovered.planar.len());
@@ -541,18 +509,7 @@ impl Stream {
             self.info.frames_out += 1;
             return Ok(());
         }
-        if let Some(binaural) = self.binaural.as_mut() {
-            binaural.submit_frame(
-                &self.objects16,
-                update,
-                frames_out as i64,
-                outer_offset,
-                i64::from(self.config.object_delay_samples),
-            )?;
-            let mut rendered = Vec::new();
-            binaural.take_output(&mut rendered);
-            self.push_stereo_f64(&rendered);
-        } else if let Some(rosella) = self.rosella.as_mut() {
+        if let Some(rosella) = self.rosella.as_mut() {
             rosella.submit_frame(
                 &self.objects16,
                 update,
@@ -816,14 +773,7 @@ impl Stream {
     /// 输入结束：冲刷最后一帧以及耳机空间渲染器的房间尾音。
     pub fn flush(&mut self) -> Result<()> {
         self.flush_pending()?;
-        if let Some(binaural) = self.binaural.as_mut() {
-            let capacity = binaural.finish_capacity(self.config.tail_seconds);
-            let mut tail = Vec::new();
-            binaural.finish(capacity, &mut tail)?;
-            if !tail.is_empty() {
-                self.push_stereo_f64(&tail);
-            }
-        } else if let Some(rosella) = self.rosella.as_mut() {
+        if let Some(rosella) = self.rosella.as_mut() {
             let capacity = rosella.finish_capacity(self.config.tail_seconds);
             let mut tail = Vec::new();
             rosella.finish(capacity, &mut tail)?;
@@ -841,9 +791,6 @@ impl Stream {
     }
 
     pub fn tail_capacity(&self) -> u32 {
-        if let Some(runtime) = self.binaural.as_ref() {
-            return runtime.finish_capacity(self.config.tail_seconds);
-        }
         if let Some(runtime) = self.rosella.as_ref() {
             return runtime.finish_capacity(self.config.tail_seconds);
         }

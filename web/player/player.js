@@ -83,15 +83,19 @@
 
   /**
    * JOC 对象渲染（E-AC-3 Dolby Atmos，见 joc/decode-worker.js）的设置：
-   * { mode: off / speaker / binaural / rosella / apple, gain（dB）, dataset, rosellaProfile, rosellaCustomName, rosellaRev, applePreset }。
+   * { mode: off / speaker / rosella / apple, gain（dB）, rosellaModel, rosellaProfile, rosellaCustomName, rosellaRev, applePreset }。
    * app.mjs 用 useJocSettings 接上 prefs.mjs 的 'joc' 分组（{ get, set, rosellaPhrtf }）；没有接上时（如 Node 测试）按关闭处理
    */
-  const JOC_OFF = { mode: 'off', gain: 0, dataset: 'D2', rosellaProfile: 'mid', rosellaCustomName: '', rosellaRev: 0, applePreset: 'General' };
-  const SADIE_DATASETS = ['D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'];
+  const JOC_OFF = { mode: 'off', gain: 0, rosellaModel: 'builtin', rosellaProfile: 'mid', rosellaCustomName: '', rosellaRev: 0, applePreset: 'General' };
+  const ROSELLA_MODELS = ['builtin', 'D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'];
   const ROSELLA_PROFILES = ['near', 'mid', 'far'];
   let jocStore = null;
   function useJocSettings(store) { jocStore = store; }
   function jocSettings() { return jocStore ? jocStore.get() : JOC_OFF; }
+  function rosellaModelLabel(model, custom) {
+    if (custom) return custom;
+    return model && model !== 'builtin' ? `SADIE ${model}` : 'Studio2F';
+  }
   function rosellaCustomText(name) {
     if (!name || !jocStore || typeof jocStore.rosellaPhrtf !== 'function') return '';
     const saved = jocStore.rosellaPhrtf();
@@ -108,26 +112,24 @@
     const group = (item.variant && item.variant.group_id) || item.id || '';
     return /binaural|downmix/i.test(group);
   }
-  /** JOC / 空间音频的四种渲染输出：joc2 = Speaker 2.0，jocbin = SADIE II 双耳，rosella = Dolby Rosella，apple = Apple 空间音频 */
-  function isJocMode(mode) { return mode === 'joc2' || mode === 'jocbin' || mode === 'rosella' || mode === 'apple'; }
+  /** JOC / 空间音频的三种渲染输出：joc2 = Speaker 2.0，rosella = Dolby Rosella，apple = Apple 空间音频 */
+  function isJocMode(mode) { return mode === 'joc2' || mode === 'rosella' || mode === 'apple'; }
   /** 自己调度 PCM（Web Audio）的播放方式：内置 EC-3 解码与 JOC 渲染 */
   function isPcmMode(mode) { return mode === 'ec3' || isJocMode(mode); }
   function jocEngineMode(mode) {
     if (mode === 'apple') return 'apple';
     if (mode === 'rosella') return 'rosella';
-    if (mode === 'binaural' || mode === 'jocbin') return 'binaural';
     return 'speaker';
   }
   function playerModeFromJoc(mode) {
     if (mode === 'apple') return 'apple';
     if (mode === 'rosella') return 'rosella';
-    if (mode === 'binaural') return 'jocbin';
     return 'joc2';
   }
 
   /**
    * 该编码在当前浏览器中可尝试的播放方式（按优先级），空数组表示不支持。
-   * 全部由浏览器端解密；EC-3 按所选引擎（Apple / Dolby Rosella / SADIE II 双耳 / Speaker 2.0）依次回退到 MSE / PCM，ALAC 可回退为 FLAC。
+   * 全部由浏览器端解密；EC-3 按所选引擎（Apple / Dolby Rosella / Speaker 2.0）依次回退到 MSE / PCM，ALAC 可回退为 FLAC。
    */
   function detectModes(codecs) {
     if (failedCodecs.has(codecs)) return [];
@@ -138,9 +140,8 @@
     const pcm = decrypt && global.Worker && global.WebAssembly && (global.AudioContext || global.webkitAudioContext);
     const joc = isEc3(codecs) && pcm ? jocSettings().mode : 'off';
     // 耳机空间音频失败时依次向下回退，最后退回浏览器自己的解码或 EC-3 PCM；立体声（ALAC / AAC）不受影响
-    if (joc === 'apple') modes.push('apple', 'rosella', 'jocbin');
-    else if (joc === 'rosella') modes.push('rosella', 'jocbin');
-    else if (joc === 'binaural') modes.push('jocbin');
+    if (joc === 'apple') modes.push('apple', 'rosella');
+    else if (joc === 'rosella') modes.push('rosella');
     if (joc !== 'off') modes.push('joc2');
     if (MS && MS.isTypeSupported && MS.isTypeSupported(mime) && decrypt) modes.push('mse');
     if (isEc3(codecs)) {
@@ -610,7 +611,7 @@
       });
     }
 
-    /** options: { mode: 'speaker' | 'binaural', gainDb, dataset, controls, port（低延迟模式，放进 transfer）, live } */
+    /** options: { mode: 'speaker' | 'rosella' | 'apple', gainDb, rosellaModel, rosellaProfile, rosellaText, preset, controls, port（低延迟模式，放进 transfer）, live } */
     open(options, transfer = []) { return this.request('open', options, transfer); }
     /** 不等回复的消息（交互控制每帧都可能发） */
     post(op, payload = {}) { if (this.worker) this.worker.postMessage({ op, ...payload }); }
@@ -964,12 +965,12 @@
    *   - 输出模式、HRTF 与衰减可以在播放中修改（reconfigure / setGain）。
    */
   class JocEngine extends PcmEngine {
-    /** options: { mode: 'speaker' | 'binaural' | 'rosella' | 'apple', gainDb, dataset, rosellaProfile, rosellaCustomName, rosellaRev, applePreset, onClip(peak) } */
+    /** options: { mode: 'speaker' | 'rosella' | 'apple', gainDb, rosellaModel, rosellaProfile, rosellaCustomName, rosellaRev, applePreset, onClip(peak) } */
     constructor(onUpdate, onError, onEnded, options) {
       super(onUpdate, onError, onEnded);
       this.mode = jocEngineMode(options.mode);
       this.gainDb = Number(options.gainDb) || 0;
-      this.dataset = options.dataset;
+      this.rosellaModel = options.rosellaModel || 'builtin';
       this.rosellaProfile = options.rosellaProfile || 'mid';
       this.rosellaCustomName = options.rosellaCustomName || '';
       this.rosellaRev = Number(options.rosellaRev) || 0;
@@ -1009,7 +1010,7 @@
       return this.decoder.open({
         mode: this.mode,
         gainDb: this.gainDb,
-        dataset: this.dataset,
+        rosellaModel: this.rosellaModel,
         rosellaProfile: this.rosellaProfile,
         rosellaText: this.mode === 'rosella' ? rosellaCustomText(this.rosellaCustomName) : '',
         preset: this.applePreset,
@@ -1035,10 +1036,10 @@
     sceneAt() { return null; }
     watchScene() {}
 
-    /** 播放中换输出模式、HRTF、Rosella 档位 / 模型或 Apple 预设：Worker 重新打开渲染器，从当前位置 Seek（预滚按新的状态重建） */
-    reconfigure({ mode, dataset, rosellaProfile, rosellaCustomName, rosellaRev, applePreset }) {
+    /** 播放中换输出模式、Rosella 模型 / 档位或 Apple 预设：Worker 重新打开渲染器，从当前位置 Seek（预滚按新的状态重建） */
+    reconfigure({ mode, rosellaModel, rosellaProfile, rosellaCustomName, rosellaRev, applePreset }) {
       this.mode = jocEngineMode(mode);
-      if (dataset) this.dataset = dataset;
+      if (rosellaModel) this.rosellaModel = rosellaModel;
       if (rosellaProfile) this.rosellaProfile = rosellaProfile;
       if (rosellaCustomName !== undefined) this.rosellaCustomName = rosellaCustomName;
       if (rosellaRev !== undefined) this.rosellaRev = Number(rosellaRev) || 0;
@@ -1220,7 +1221,7 @@
       const options = {
         mode: this.mode,
         gainDb: this.gainDb,
-        dataset: this.dataset,
+        rosellaModel: this.rosellaModel,
         rosellaProfile: this.rosellaProfile,
         rosellaText: this.mode === 'rosella' ? rosellaCustomText(this.rosellaCustomName) : '',
         preset: this.applePreset,
@@ -2465,8 +2466,7 @@
       // JOC 渲染时图标后面注明，否则看不出没有走浏览器自己的解码
       const joc = isJocMode(c.mode)
         ? t(c.mode === 'apple' ? 'player.jocBadgeApple'
-          : c.mode === 'rosella' ? 'player.jocBadgeRosella'
-            : c.mode === 'jocbin' ? 'player.jocBadgeBinaural' : 'player.jocBadgeSpeaker')
+          : c.mode === 'rosella' ? 'player.jocBadgeRosella' : 'player.jocBadgeSpeaker')
         : '';
       badge.replaceChildren(icon || label, ...(joc ? [el(doc, 'span', 'player-mode-joc', joc)] : []));
       badge.hidden = false;
@@ -2482,11 +2482,11 @@
       if (c.mode === 'rosella') {
         const s = jocSettings();
         const profile = this.pcm ? this.pcm.rosellaProfile : s.rosellaProfile;
+        const model = this.pcm ? this.pcm.rosellaModel : s.rosellaModel;
         const custom = this.pcm ? this.pcm.rosellaCustomName : s.rosellaCustomName;
-        return `E-AC-3 → ${t('player.jocRosella', { profile: t(`set.jocRosella.${profile || 'mid'}`), model: custom || 'Studio2F' })}`;
+        return `E-AC-3 → ${t('player.jocRosella', { profile: t(`set.jocRosella.${profile || 'mid'}`), model: rosellaModelLabel(model, custom) })}`;
       }
       if (c.mode === 'joc2') return `E-AC-3 → ${t('player.jocSpeaker')}`;
-      if (c.mode === 'jocbin') return `E-AC-3 → ${t('player.jocBinaural', { dataset: this.pcm ? this.pcm.dataset : jocSettings().dataset })}`;
       if (c.mode === 'flac') return 'ALAC → FLAC';
       if (c.mode === 'ec3') {
         const channels = this.pcm && this.pcm.channels;
@@ -2515,8 +2515,7 @@
       const fallbackNote = this.jocFallback === 'apple'
         ? t('player.jocAppleFallback')
         : this.jocFallback === 'rosella'
-          ? t('player.jocRosellaFallback')
-          : this.jocFallback ? t('player.jocHrtfMissing') : '';
+          ? t('player.jocRosellaFallback') : '';
       const note = joc
         ? [
           t(c.mode === 'apple' ? 'player.jocAppleNotice' : c.mode === 'rosella' ? 'player.jocRosellaNotice' : 'player.jocNotice'),
@@ -2576,7 +2575,7 @@
       return state;
     }
 
-    /** 音质详情里的 JOC 开关（E-AC-3 曲目）：关闭 / 2.0 / SADIE / Rosella / Apple，第二行随引擎显示对应预设或 HRTF，与设置中心联动 */
+    /** 音质详情里的 JOC 开关（E-AC-3 曲目）：关闭 / 2.0 / Rosella / Apple，第二行随引擎显示对应档位、HRTF 模型或预设，与设置中心联动 */
     jocSwitch(doc) {
       const settings = jocSettings();
       const current = settings.mode;
@@ -2586,7 +2585,6 @@
       for (const [mode, key] of [
         ['off', 'set.joc.off'],
         ['speaker', 'set.joc.speakerShort'],
-        ['binaural', 'set.joc.binauralShort'],
         ['rosella', 'set.joc.rosellaShort'],
         ['apple', 'set.joc.appleShort'],
       ]) {
@@ -2598,19 +2596,7 @@
         group.append(button);
       }
       const items = [el(doc, 'h3', 'quality-panel-heading', t('player.jocHeading')), group];
-      if (current === 'binaural') {
-        const select = el(doc, 'select', 'quality-panel-joc-select');
-        select.setAttribute('aria-label', t('set.jocDataset'));
-        for (const name of SADIE_DATASETS) {
-          const opt = doc.createElement('option');
-          opt.value = name;
-          opt.textContent = `HRTF · ${name}`;
-          select.append(opt);
-        }
-        select.value = settings.dataset || 'D2';
-        select.addEventListener('change', () => { if (jocSettings().dataset !== select.value) jocStore.set({ dataset: select.value }); });
-        items.push(el(doc, 'div', 'quality-panel-joc-row', select));
-      } else if (current === 'rosella') {
+      if (current === 'rosella') {
         const profiles = el(doc, 'div', 'quality-panel-joc quality-panel-joc-sub');
         profiles.setAttribute('role', 'radiogroup');
         profiles.setAttribute('aria-label', t('set.jocRosellaProfile'));
@@ -2622,7 +2608,29 @@
           button.addEventListener('click', () => { if (jocSettings().rosellaProfile !== profile) jocStore.set({ rosellaProfile: profile }); });
           profiles.append(button);
         }
-        items.push(profiles);
+        const select = el(doc, 'select', 'quality-panel-joc-select');
+        select.setAttribute('aria-label', t('set.jocRosellaModel'));
+        if (settings.rosellaCustomName) {
+          const customOpt = doc.createElement('option');
+          customOpt.value = '__custom__';
+          customOpt.textContent = settings.rosellaCustomName;
+          select.append(customOpt);
+        }
+        for (const name of ROSELLA_MODELS) {
+          const opt = doc.createElement('option');
+          opt.value = name;
+          opt.textContent = name === 'builtin' ? 'Studio2F' : `SADIE · ${name}`;
+          select.append(opt);
+        }
+        select.value = settings.rosellaCustomName ? '__custom__' : (settings.rosellaModel || 'builtin');
+        select.addEventListener('change', () => {
+          if (select.value === '__custom__') return;
+          const cur = jocSettings();
+          if (cur.rosellaCustomName || cur.rosellaModel !== select.value) {
+            jocStore.set({ rosellaModel: select.value, rosellaCustomName: '' });
+          }
+        });
+        items.push(profiles, el(doc, 'div', 'quality-panel-joc-row', select));
       } else if (current === 'apple') {
         const presets = el(doc, 'div', 'quality-panel-joc quality-panel-joc-sub');
         presets.setAttribute('role', 'radiogroup');
@@ -2637,7 +2645,7 @@
         }
         items.push(presets);
       }
-      // 声场界面：虚拟头部与对象（SADIE II / Rosella / Apple），非耳机模式时打开会先切到 Rosella
+      // 声场界面：虚拟头部与对象（Dolby Rosella / Apple），非耳机模式时打开会先切到 Rosella
       const spatial = el(doc, 'button', 'quality-panel-spatial',
         el(doc, 'span', 'quality-panel-spatial-name', t('player.spatialOpen')),
         el(doc, 'span', 'quality-panel-spatial-hint', t('player.spatialHint')));
@@ -2653,7 +2661,7 @@
     /** 声场界面用：正在用 JOC 播放时的引擎（JocLiveEngine，live 为 true 时低延迟）；否则为 null */
     spatialEngine() { return this.pcm instanceof JocEngine ? this.pcm : null; }
     /** 声场界面用：读取与修改当前 JOC 渲染引擎及预设（实时 A/B 对比） */
-    jocState() { return { ...jocSettings(), editable: Boolean(jocStore), datasets: SADIE_DATASETS, rosellaProfiles: ROSELLA_PROFILES }; }
+    jocState() { return { ...jocSettings(), editable: Boolean(jocStore), rosellaModels: ROSELLA_MODELS, rosellaProfiles: ROSELLA_PROFILES }; }
     setJoc(patch) { if (jocStore) jocStore.set(patch); }
     onJocChange(fn) { this.jocListeners.add(fn); return () => this.jocListeners.delete(fn); }
 
@@ -2678,7 +2686,7 @@
     /** 打开声场界面（按需加载 joc/scene.mjs）；未启用耳机空间渲染时，先切到 Dolby Rosella */
     async openSpatial() {
       const m = jocSettings().mode;
-      if (jocStore && m !== 'binaural' && m !== 'rosella' && m !== 'apple') jocStore.set({ mode: 'rosella' });
+      if (jocStore && m !== 'rosella' && m !== 'apple') jocStore.set({ mode: 'rosella' });
       const scene = await import('/assets/joc/scene.mjs');
       scene.open(this);
     }
@@ -2700,12 +2708,16 @@
         const mode = jocEngineMode(joc.mode);
         const reconfigure = pcm && (
           mode !== pcm.mode ||
-          (mode === 'binaural' && joc.dataset !== pcm.dataset) ||
-          (mode === 'rosella' && (joc.rosellaProfile !== pcm.rosellaProfile || (joc.rosellaRev || 0) !== pcm.rosellaRev)) ||
+          (mode === 'rosella' && (
+            joc.rosellaProfile !== pcm.rosellaProfile ||
+            (joc.rosellaModel || 'builtin') !== (pcm.rosellaModel || 'builtin') ||
+            (joc.rosellaCustomName || '') !== (pcm.rosellaCustomName || '') ||
+            (joc.rosellaRev || 0) !== pcm.rosellaRev
+          )) ||
           (mode === 'apple' && joc.applePreset !== pcm.applePreset)
         );
         if (pcm && joc.gain !== pcm.gainDb) pcm.setGain(joc.gain);
-        // 还在选择播放方式（加载中）时，方式、HRTF 或预设变了就按新设置重新开始
+        // 还在选择播放方式（加载中）时，方式、模型或预设变了就按新设置重新开始
         if (this.attempting && (joc.mode !== previous || reconfigure)) { this.replay(); return; }
         if (pcm && joc.mode !== 'off') {
           if (reconfigure) {
@@ -2713,7 +2725,7 @@
             this.pcm.clipped = false;
             this.pcm.reconfigure({
               mode,
-              dataset: joc.dataset,
+              rosellaModel: joc.rosellaModel,
               rosellaProfile: joc.rosellaProfile,
               rosellaCustomName: joc.rosellaCustomName,
               rosellaRev: joc.rosellaRev,
@@ -2865,7 +2877,7 @@
     updatePcm() {
       this.renderProgress();
       const pcm = this.pcm;
-      const key = pcm ? [pcm.serial || (pcm.serial = ++pcmSerial), pcm.paused, pcm.seeking, pcm.failed, pcm.gaveUp, pcm.channels, pcm.dataset, pcm.rosellaProfile, pcm.rosellaRev, pcm.applePreset, this.jocFallback, this.loading, this.current && this.current.mode].join() : '';
+      const key = pcm ? [pcm.serial || (pcm.serial = ++pcmSerial), pcm.paused, pcm.seeking, pcm.failed, pcm.gaveUp, pcm.channels, pcm.rosellaModel, pcm.rosellaProfile, pcm.rosellaCustomName, pcm.rosellaRev, pcm.applePreset, this.jocFallback, this.loading, this.current && this.current.mode].join() : '';
       if (key === this.pcmKey) return;
       this.pcmKey = key;
       this.renderToggle();
@@ -3712,7 +3724,7 @@
           }
           lastError = err;
           // 耳机空间音频不可用时退回下一种渲染方式，音质详情里说明原因
-          if (mode === 'jocbin' || mode === 'rosella' || mode === 'apple') this.jocFallback = mode;
+          if (mode === 'rosella' || mode === 'apple') this.jocFallback = mode;
           console.warn(`[am-hook] ${mode} 播放失败，尝试下一种方式`, err);
         }
       }
@@ -3755,7 +3767,7 @@
         engine = new JocLiveEngine(onUpdate, onError, onEnded, {
           mode: jocEngineMode(mode),
           gainDb: joc.gain,
-          dataset: joc.dataset,
+          rosellaModel: joc.rosellaModel,
           rosellaProfile: joc.rosellaProfile,
           rosellaCustomName: joc.rosellaCustomName,
           rosellaRev: joc.rosellaRev,
@@ -3869,9 +3881,9 @@
       this.jocMode = jocSettings().mode;
       this.jocStale = false;
       this.jocFallback = isEc3(item.codecs) && (
-        (jocSettings().mode === 'binaural' && mode !== 'jocbin') ||
+        (jocSettings().mode === 'rosella' && mode !== 'rosella') ||
         (jocSettings().mode === 'apple' && mode !== 'apple')
-      );
+      ) ? jocSettings().mode : '';
       this.current = { ...item, mode, duration: voice.duration };
       this.applyVolume();
       this.showError('');

@@ -336,7 +336,7 @@ class SpatialScene {
     this.renderReadout();
   }
 
-  /** 顶栏实时 A/B 切换栏：SADIE II / Dolby Rosella / Apple 空间音频，以及各引擎对应的 HRTF / 距离档位 / 预设 */
+  /** 顶栏实时 A/B 切换栏：Dolby Rosella / Apple 空间音频，以及各引擎对应的 HRTF 模型 / 距离档位 / 预设 */
   buildEngineBar() {
     const state = typeof this.player.jocState === 'function' ? this.player.jocState() : null;
     const bar = el('div', 'joc-scene-ab');
@@ -347,7 +347,6 @@ class SpatialScene {
     modes.setAttribute('role', 'radiogroup');
     modes.setAttribute('aria-label', t('scene.engineSwitch'));
     for (const [mode, key] of [
-      ['binaural', 'set.joc.binauralShort'],
       ['rosella', 'set.joc.rosellaShort'],
       ['apple', 'set.joc.appleShort'],
     ]) {
@@ -358,16 +357,23 @@ class SpatialScene {
       modes.append(opt);
     }
 
-    this.sadieSelect = document.createElement('select');
-    this.sadieSelect.className = 'joc-scene-select';
-    this.sadieSelect.setAttribute('aria-label', t('set.jocDataset'));
-    for (const name of state.datasets || []) {
+    this.rosellaSelect = document.createElement('select');
+    this.rosellaSelect.className = 'joc-scene-select';
+    this.rosellaSelect.setAttribute('aria-label', t('set.jocRosellaModel'));
+    this.rosellaCustomOpt = document.createElement('option');
+    this.rosellaCustomOpt.value = '__custom__';
+    this.rosellaCustomOpt.hidden = true;
+    this.rosellaSelect.append(this.rosellaCustomOpt);
+    for (const name of state.rosellaModels || ['builtin']) {
       const opt = document.createElement('option');
       opt.value = name;
-      opt.textContent = name;
-      this.sadieSelect.append(opt);
+      opt.textContent = name === 'builtin' ? 'Studio2F' : `SADIE ${name}`;
+      this.rosellaSelect.append(opt);
     }
-    this.sadieSelect.addEventListener('change', () => this.player.setJoc({ dataset: this.sadieSelect.value }));
+    this.rosellaSelect.addEventListener('change', () => {
+      if (this.rosellaSelect.value === '__custom__') return;
+      this.player.setJoc({ rosellaModel: this.rosellaSelect.value, rosellaCustomName: '' });
+    });
 
     this.rosellaButtons = {};
     this.rosellaGroup = el('div', 'joc-scene-segment');
@@ -393,7 +399,7 @@ class SpatialScene {
       this.appleGroup.append(opt);
     }
 
-    bar.append(modes, this.sadieSelect, this.rosellaGroup, this.appleGroup);
+    bar.append(modes, this.rosellaSelect, this.rosellaGroup, this.appleGroup);
     return bar;
   }
 
@@ -403,9 +409,12 @@ class SpatialScene {
     for (const [mode, node] of Object.entries(this.engineButtons)) {
       node.setAttribute('aria-checked', String(s.mode === mode));
     }
-    this.sadieSelect.hidden = s.mode !== 'binaural';
-    this.sadieSelect.value = s.dataset || 'D2';
-    this.rosellaGroup.hidden = s.mode !== 'rosella';
+    const isRosella = s.mode === 'rosella';
+    this.rosellaSelect.hidden = !isRosella;
+    this.rosellaCustomOpt.hidden = !s.rosellaCustomName;
+    if (s.rosellaCustomName) this.rosellaCustomOpt.textContent = s.rosellaCustomName;
+    this.rosellaSelect.value = s.rosellaCustomName ? '__custom__' : (s.rosellaModel || 'builtin');
+    this.rosellaGroup.hidden = !isRosella;
     for (const [profile, node] of Object.entries(this.rosellaButtons)) {
       node.setAttribute('aria-checked', String((s.rosellaProfile || 'mid') === profile));
     }
@@ -903,9 +912,9 @@ class SpatialScene {
     }
     const apple = this.isApple();
     const rosella = Boolean(engine && engine.mode === 'rosella');
-    const headphone = Boolean(engine && (engine.mode === 'binaural' || rosella || apple));
+    const headphone = Boolean(engine && (rosella || apple));
     // Apple 空间音频不支持房间内走动、聚焦与仰角倍率，但支持直达声 / 早期反射 / 后期混响三层开关；
-    // SADIE II 与 Dolby Rosella 均支持完整 3D 交互控制
+    // Dolby Rosella 支持完整 3D 交互控制
     this.focusSlider.root.hidden = apple;
     this.heightSlider.root.hidden = apple;
     this.walkButton.hidden = apple;
@@ -923,8 +932,11 @@ class SpatialScene {
     const parts = [];
     if (headphone) {
       if (apple) parts.push(`Apple · ${engine.applePreset}`);
-      else if (rosella) parts.push(`Rosella · ${t(`set.jocRosella.${engine.rosellaProfile || 'mid'}`)} (${engine.rosellaCustomName || 'Studio2F'})`);
-      else parts.push(`SADIE · ${engine.dataset}`);
+      else {
+        const modelLabel = engine.rosellaCustomName
+          || (engine.rosellaModel && engine.rosellaModel !== 'builtin' ? `SADIE ${engine.rosellaModel}` : 'Studio2F');
+        parts.push(`Rosella · ${t(`set.jocRosella.${engine.rosellaProfile || 'mid'}`)} (${modelLabel})`);
+      }
       if (engine.live && engine.lead != null) {
         const context = engine.context;
         const output = (context.outputLatency || context.baseLatency || 0) * 1000;

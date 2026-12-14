@@ -5,7 +5,7 @@
 
 use std::f64::consts::PI;
 
-use crate::sofa_binaural::Complex;
+use crate::binaural::Complex;
 
 pub const BANDS: usize = 64;
 pub const HYBRID_BANDS: usize = 77;

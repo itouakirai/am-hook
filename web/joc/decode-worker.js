@@ -2,8 +2,8 @@
  * E-AC-3 JOC（Dolby Atmos）解码与渲染 Worker（module Worker，由 player.js 的 JocDecoder 使用）。
  * 单一纯 Rust 无 FFmpeg WASM（joc.wasm）同时完成 E-AC-3 解码、受保护 EMDF 校验、JOC 16 对象重建与全部 Atmos 渲染引擎
  * （均只处理 E-AC-3 Dolby Atmos，不接管立体声）：
- *   - speaker / binaural：Speaker 2.0 或 20 套 SADIE II HRTF；
- *   - rosella：内嵌 Dolby Rosella 直接对象双耳渲染器（内置 Studio2F 调校或用户自定义 .personalized_headphone）；
+ *   - speaker：Speaker 2.0 扬声器立体声；
+ *   - rosella：内嵌 Dolby Rosella 直接对象双耳渲染器（内置 Studio2F、20 套 SADIE II 转换预设，或用户自定义 .personalized_headphone）；
  *   - apple：内嵌纯 Rust Apple 空间音频管线（OAR 7.1.4 + Apple HRIR/BRIR/混响与动态处理，按需加载 General / Movie 预设包）。
  *
  * 主线程每次发一个已解密的 fMP4 分段，收到交错的立体声 Float32Array 与本段的峰值。
@@ -15,31 +15,30 @@
  * 直接交给 AudioWorklet（不经主线程），主线程只收 primed / scene / peak / error 事件。
  */
 
-/** 已编译的 HRTF 场（SADIE II，Apache-2.0）；地址写成字面量，服务端与 build-static.mjs 才会换成内容哈希地址 */
-const HRTF_URLS = {
-  D1: '/assets/joc/hrtf/D1.jochrtf',
-  D2: '/assets/joc/hrtf/D2.jochrtf',
-  H3: '/assets/joc/hrtf/H3.jochrtf',
-  H4: '/assets/joc/hrtf/H4.jochrtf',
-  H5: '/assets/joc/hrtf/H5.jochrtf',
-  H6: '/assets/joc/hrtf/H6.jochrtf',
-  H7: '/assets/joc/hrtf/H7.jochrtf',
-  H8: '/assets/joc/hrtf/H8.jochrtf',
-  H9: '/assets/joc/hrtf/H9.jochrtf',
-  H10: '/assets/joc/hrtf/H10.jochrtf',
-  H11: '/assets/joc/hrtf/H11.jochrtf',
-  H12: '/assets/joc/hrtf/H12.jochrtf',
-  H13: '/assets/joc/hrtf/H13.jochrtf',
-  H14: '/assets/joc/hrtf/H14.jochrtf',
-  H15: '/assets/joc/hrtf/H15.jochrtf',
-  H16: '/assets/joc/hrtf/H16.jochrtf',
-  H17: '/assets/joc/hrtf/H17.jochrtf',
-  H18: '/assets/joc/hrtf/H18.jochrtf',
-  H19: '/assets/joc/hrtf/H19.jochrtf',
-  H20: '/assets/joc/hrtf/H20.jochrtf',
+/** 内置 Dolby Rosella 模型（Studio2F 官方默认 + 20 套 SADIE II Apache-2.0 转换预设）；字面量地址供服务端与 build-static.mjs 改写为内容哈希地址 */
+const ROSELLA_MODEL_URLS = {
+  builtin: '/assets/joc/rosella/builtin.personalized_headphone',
+  D1: '/assets/joc/rosella/D1.personalized_headphone',
+  D2: '/assets/joc/rosella/D2.personalized_headphone',
+  H3: '/assets/joc/rosella/H3.personalized_headphone',
+  H4: '/assets/joc/rosella/H4.personalized_headphone',
+  H5: '/assets/joc/rosella/H5.personalized_headphone',
+  H6: '/assets/joc/rosella/H6.personalized_headphone',
+  H7: '/assets/joc/rosella/H7.personalized_headphone',
+  H8: '/assets/joc/rosella/H8.personalized_headphone',
+  H9: '/assets/joc/rosella/H9.personalized_headphone',
+  H10: '/assets/joc/rosella/H10.personalized_headphone',
+  H11: '/assets/joc/rosella/H11.personalized_headphone',
+  H12: '/assets/joc/rosella/H12.personalized_headphone',
+  H13: '/assets/joc/rosella/H13.personalized_headphone',
+  H14: '/assets/joc/rosella/H14.personalized_headphone',
+  H15: '/assets/joc/rosella/H15.personalized_headphone',
+  H16: '/assets/joc/rosella/H16.personalized_headphone',
+  H17: '/assets/joc/rosella/H17.personalized_headphone',
+  H18: '/assets/joc/rosella/H18.personalized_headphone',
+  H19: '/assets/joc/rosella/H19.personalized_headphone',
+  H20: '/assets/joc/rosella/H20.personalized_headphone',
 };
-/** 内置 Dolby Rosella 默认调校（Studio2F，字面量地址供服务端与 build-static.mjs 改写为内容哈希地址） */
-const ROSELLA_BUILTIN_URL = '/assets/joc/rosella/builtin.personalized_headphone';
 /** Apple 空间音频按预设分拆的紧凑 IR/预设包（字面量地址供服务端与 build-static.mjs 改写为内容哈希地址） */
 const APPLE_PACK_URLS = {
   General: '/assets/joc/apple/general.appleir',
@@ -67,9 +66,8 @@ let pendingSkip = 0;
 let outPtr = 0;
 let scratchPtr = 0;
 let scratchCapacity = 0;
-/** 最近用过的一组 HRTF、内置 Rosella 模型与 Apple 预设包（换曲时不必重新下载） */
-let hrtfCache = null;
-let rosellaBuiltinCache = null;
+/** 最近用过的一套 Rosella 模型与 Apple 预设包（换曲时不必重新下载） */
+let rosellaModelCache = null;
 let applePackCache = null;
 /** reset / open / close / abort 时加一：进行中的分段在下一批之前发现已过时就停下，Seek 不必等它解完 */
 let epoch = 0;
@@ -221,21 +219,14 @@ function check(status) {
   return status;
 }
 
-async function hrtfBytes(dataset) {
-  if (hrtfCache && hrtfCache.dataset === dataset) return hrtfCache.bytes;
-  const response = await fetch(HRTF_URLS[dataset]);
-  if (!response.ok) throw new Error(`HRTF ${dataset} HTTP ${response.status}`);
+async function rosellaModelBytes(model) {
+  const key = Object.hasOwn(ROSELLA_MODEL_URLS, model) ? model : 'builtin';
+  if (rosellaModelCache && rosellaModelCache.key === key) return rosellaModelCache.bytes;
+  const response = await fetch(ROSELLA_MODEL_URLS[key]);
+  if (!response.ok) throw new Error(`Rosella model ${key} HTTP ${response.status}`);
   const bytes = new Uint8Array(await response.arrayBuffer());
-  hrtfCache = { dataset, bytes };
+  rosellaModelCache = { key, bytes };
   return bytes;
-}
-
-async function rosellaBuiltinBytes() {
-  if (rosellaBuiltinCache) return rosellaBuiltinCache;
-  const response = await fetch(ROSELLA_BUILTIN_URL);
-  if (!response.ok) throw new Error(`Rosella builtin model HTTP ${response.status}`);
-  rosellaBuiltinCache = new Uint8Array(await response.arrayBuffer());
-  return rosellaBuiltinCache;
 }
 
 async function applePackBytes(preset) {
@@ -268,8 +259,8 @@ async function validateRosella(text) {
 }
 
 /**
- * options: { mode: 'speaker' | 'binaural' | 'rosella' | 'apple', gainDb, dataset, rosellaProfile, rosellaText, preset, controls, port, live }。
- * port（MessagePort，接 joc/output-worklet.js）进入低延迟模式；之后重新打开（换模式、HRTF 或预设）带 live: true 沿用它
+ * options: { mode: 'speaker' | 'rosella' | 'apple', gainDb, rosellaModel, rosellaProfile, rosellaText, preset, controls, port, live }。
+ * port（MessagePort，接 joc/output-worklet.js）进入低延迟模式；之后重新打开（换模式、模型或预设）带 live: true 沿用它
  */
 async function open(options) {
   close();
@@ -280,8 +271,7 @@ async function open(options) {
   await loadJoc();
   const apple = options.mode === 'apple';
   const rosella = options.mode === 'rosella';
-  const binaural = options.mode === 'binaural';
-  const dataset = Object.hasOwn(HRTF_URLS, options.dataset) ? options.dataset : 'D2';
+  const rosellaModel = Object.hasOwn(ROSELLA_MODEL_URLS, options.rosellaModel) ? options.rosellaModel : 'builtin';
   const rosellaProfile = ['near', 'mid', 'far'].includes(options.rosellaProfile) ? options.rosellaProfile : 'mid';
   const preset = options.preset === 'Movie' ? 'Movie' : 'General';
   let field = null;
@@ -290,9 +280,7 @@ async function open(options) {
   } else if (rosella) {
     field = typeof options.rosellaText === 'string' && options.rosellaText.length
       ? new TextEncoder().encode(options.rosellaText)
-      : await rosellaBuiltinBytes();
-  } else if (binaural) {
-    field = await hrtfBytes(dataset);
+      : await rosellaModelBytes(rosellaModel);
   }
   // 加载期间又来了 open / close / abort（换曲或连续切换模式）：这次打开已经没用了。之后到返回都是同步的，不会再交错
   if (mine !== epoch) throw new DOMException('JOC stream was replaced while opening', 'AbortError');
@@ -301,7 +289,7 @@ async function open(options) {
     fieldPtr = alloc(field.length);
     new Uint8Array(joc.memory.buffer, fieldPtr, field.length).set(field);
   }
-  const wasmMode = apple ? 3 : rosella ? 2 : binaural ? 1 : 0;
+  const wasmMode = apple ? 3 : rosella ? 2 : 0;
   const profileNum = rosella ? rosellaProfileIndex(rosellaProfile) : 1;
   // 对象延迟 1473 样本，结束时最多保留 5 秒房间尾音
   handle = joc.joc_open(wasmMode, Number(options.gainDb) || 0, profileNum, 1473, 5.0, fieldPtr, field ? field.length : 0);
@@ -309,19 +297,17 @@ async function open(options) {
   if (!handle) {
     const message = jocError();
     if (apple) applePackCache = null; // 不缓存无效的预设包
-    if (binaural) hrtfCache = null; // 不缓存无效的 HRTF
-    if (rosella && !options.rosellaText) rosellaBuiltinCache = null;
+    if (rosella && !options.rosellaText) rosellaModelCache = null;
     throw new Error(
       apple ? `Apple Spatial ${preset} pack unavailable: ${message}`
         : rosella ? `Rosella model unavailable: ${message}`
-        : binaural ? `Binaural HRTF ${dataset} unavailable: ${message}`
         : message,
     );
   }
   pendingSkip = 0;
   applyControls();
   if (live) restartLive();
-  return { mode: apple ? 'apple' : rosella ? 'rosella' : binaural ? 'binaural' : 'speaker', dataset, rosellaProfile, preset, live: Boolean(live) };
+  return { mode: apple ? 'apple' : rosella ? 'rosella' : 'speaker', rosellaModel, rosellaProfile, preset, live: Boolean(live) };
 }
 
 /** 合并主线程发来的控制项（只带变了的字段也可以）并交给渲染器 */

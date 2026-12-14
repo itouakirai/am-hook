@@ -1,4 +1,4 @@
-//! Small JSON reader for the `.jochrtf` metadata member.
+//! Small JSON reader for Dolby Rosella `.personalized_headphone` models.
 //!
 //! Only top-level scalar members are needed; nested values are kept as their raw
 //! source text.  The parser is strict about syntax so a corrupted cache fails

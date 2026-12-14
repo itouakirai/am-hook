@@ -7,7 +7,7 @@
 use joc_core::bits::{variable_bits, BitReader};
 use joc_core::eac3_dec::{parse_frame_header, verify_frame_crc, StandaloneEc3Decoder};
 use joc_core::joc_dec::{decode_clip_gain, decode_parameter_frame};
-use joc_core::jochrtf;
+use joc_core::rosella_model;
 use joc_core::speaker::Speaker20;
 use joc_core::timeline::q_to_adm_xyz;
 use joc_core::ErrorKind;
@@ -168,15 +168,8 @@ fn speaker_20_pans_centre_and_edges() {
 }
 
 #[test]
-fn jochrtf_rejects_a_placeholder() {
-    let error = jochrtf::load_jochrtf(b"not a zip").expect_err("placeholder must fail");
+fn rosella_model_rejects_corrupt_input() {
+    let error = rosella_model::load_personalized_headphone(b"{\"personalized_hrtf\":{}}")
+        .expect_err("incomplete model must fail");
     assert_eq!(error.kind, ErrorKind::HrtfFormat);
-}
-
-#[test]
-fn builtin_kernels_have_the_expected_shape() {
-    let kernels = jochrtf::builtin_kernels();
-    assert_eq!(kernels.hybrid_count, 154);
-    assert_eq!(kernels.qmf_basis.len(), 64 * 4 * 128);
-    assert!(kernels.qmf_analysis[..64].iter().all(|value| value.is_finite()));
 }

@@ -12,7 +12,6 @@ const root = new URL('../../', import.meta.url);
 const wasmPath = process.env.JOC_WASM || new URL('web/joc/joc.wasm', root);
 const eac3 = readFileSync(new URL('crates/joc-core/tests/fixtures/joc_fixture.eac3', root));
 const SPEAKER_SHA256 = '6cc8dbbb89c34e2bdf1fd08d024d29ec5c9dc15a99835cf93164e1b8bca73ecd';
-const BINAURAL_SHA256 = '88706ad9759e799efecfeeedddc768ef0b05f1ced32c8ee1ce6256f95976b3d8';
 const CHANNELS = 6;
 const FRAME = 1536;
 
@@ -32,8 +31,8 @@ for (let sample = 0; sample < frames.length * FRAME; sample++) {
 
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
-const hrtf = (name) => readFileSync(new URL(`web/joc/hrtf/${name}.jochrtf`, root));
-const rosellaBuiltin = readFileSync(new URL('web/joc/rosella/builtin.personalized_headphone', root));
+const rosellaModel = (name) => readFileSync(new URL(`web/joc/rosella/${name}.personalized_headphone`, root));
+const rosellaBuiltin = rosellaModel('builtin');
 
 function error() {
   return new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.joc_error_ptr(), ex.joc_error_len()));
@@ -95,70 +94,23 @@ test('Speaker 2.0 与原生参考实现逐位一致', () => {
   assert.equal(sha256(out), SPEAKER_SHA256);
 });
 
-test('Binaural（D2）与原生参考实现逐位一致，reset 后从干净的状态重新开始', () => {
-  const out = render(1, hrtf('D2'), frames.length, 2);
-  assert.equal(out.length, (frames.length * FRAME - 961) * 2);
-  assert.equal(sha256(out), BINAURAL_SHA256);
-});
-
-test('20 组 HRTF 都能加载并渲染出声音', () => {
-  const names = readdirSync(new URL('web/joc/hrtf/', root)).filter((n) => /\.jochrtf$/.test(n));
-  assert.equal(names.length, 20);
+test('21 组 Rosella 模型（Studio2F + 20 套 SADIE II）都能加载并渲染出声音', () => {
+  const names = readdirSync(new URL('web/joc/rosella/', root)).filter((n) => /\.personalized_headphone$/.test(n));
+  assert.equal(names.length, 21);
   for (const name of names) {
-    const out = render(1, readFileSync(new URL(`web/joc/hrtf/${name}`, root)), 4);
+    const out = render(2, readFileSync(new URL(`web/joc/rosella/${name}`, root)), 4);
     assert.ok(out.length > 0, name);
     assert.ok(out.some((v) => v !== 0) && out.every(Number.isFinite), name);
   }
 });
 
-test('交互控制（joc_set_controls）与场景（joc_scene）：默认值逐位不变，静音全部对象无声，转头改变输出', () => {
-  const SCENE_FLOATS = 64;
-  const gainsPtr = ex.joc_alloc(16 * 4);
-  const scenePtr = ex.joc_alloc(SCENE_FLOATS * 4);
-  const controls = (yaw, x, focus, height, gain) => (handle) => {
-    new Float32Array(ex.memory.buffer, gainsPtr, 16).fill(gain);
-    assert.equal(ex.joc_set_controls(handle, yaw, 0, 0, x, 0, 0, focus, height, gainsPtr), 0, error());
-  };
-  try {
-    const scenes = [];
-    const plain = render(1, hrtf('D2'), frames.length, 1, {
-      opened: controls(0, 0, 0, 1, 1),
-      frame: (handle) => {
-        assert.equal(ex.joc_scene(handle, scenePtr), 1, error());
-        scenes.push(new Float32Array(ex.memory.buffer, scenePtr, SCENE_FLOATS).slice());
-      },
-    });
-    assert.equal(sha256(plain), BINAURAL_SHA256);
-    const last = scenes.at(-1);
-    assert.ok(last.subarray(0, 45).every((v) => Number.isFinite(v) && Math.abs(v) <= 1), 'positions');
-    assert.ok(last.subarray(45, 61).some((v) => v > 1e-3), 'levels');
-    assert.deepEqual([...last.subarray(61)], [0, 0, 0]);
-
-    const muted = render(1, hrtf('D2'), frames.length, 1, { opened: controls(0, 0, 0, 1, 0) });
-    assert.ok(muted.every((v) => Math.abs(v) < 1e-6), 'every source muted');
-
-    const turned = render(1, hrtf('D2'), frames.length, 1, { opened: controls(Math.PI / 2, 1, 0.5, 2, 1) });
-    assert.notEqual(sha256(turned), BINAURAL_SHA256);
-    assert.ok(turned.every(Number.isFinite) && turned.some((v) => Math.abs(v) > 0.01));
-
-    // Speaker 2.0 没有交互控制与场景
-    render(0, null, 2, 1, {
-      opened: controls(1, 0, 0, 1, 1),
-      frame: (handle) => assert.equal(ex.joc_scene(handle, scenePtr), 0),
-    });
-  } finally {
-    ex.joc_free(gainsPtr, 16 * 4);
-    ex.joc_free(scenePtr, SCENE_FLOATS * 4);
-  }
-});
-
-test('无效的 HRTF 与 Rosella 模型报错而不是崩溃', () => {
+test('已移除的旧 mode = 1（SADIE II 引擎）与无效 Rosella 模型清晰报错而不崩溃', () => {
   const junk = new Uint8Array(1024).fill(7);
   const ptr = copyIn(junk);
   const handle = ex.joc_open(1, 0, 1, 1473, 5.0, ptr, junk.length);
   ex.joc_free(ptr, junk.length);
   assert.equal(handle, 0);
-  assert.match(error(), /hrtf/i);
+  assert.match(error(), /rosella|replaced|unsupported/i);
 
   const badJson = new TextEncoder().encode('{"personalized_hrtf":{}}');
   const rPtr = copyIn(badJson);
@@ -195,16 +147,18 @@ test('独立纯 Rust E-AC-3 解码（ec3_*）与自解码入口（joc_push_packe
   }
 });
 
-test('Dolby Rosella（builtin PHRTF）渲染 Near / Mid / Far、reset 与交互控制', () => {
+test('Dolby Rosella（builtin 与 SADIE D2）渲染 Near / Mid / Far、reset、交互控制与场景导出', () => {
   const near = render(2, rosellaBuiltin, frames.length, 1, {}, 0);
   const mid = render(2, rosellaBuiltin, frames.length, 2, {}, 1);
   const far = render(2, rosellaBuiltin, frames.length, 1, {}, 2);
+  const d2 = render(2, rosellaModel('D2'), frames.length, 2, {}, 1);
   assert.equal(mid.length, (frames.length * FRAME - 448) * 2);
-  for (const buf of [near, mid, far]) {
+  for (const buf of [near, mid, far, d2]) {
     assert.ok(buf.every(Number.isFinite) && buf.some((v) => Math.abs(v) > 0.05));
   }
   assert.notEqual(sha256(near), sha256(mid));
   assert.notEqual(sha256(mid), sha256(far));
+  assert.notEqual(sha256(mid), sha256(d2));
 
   const SCENE_FLOATS = 64;
   const gainsPtr = ex.joc_alloc(16 * 4);
@@ -222,7 +176,10 @@ test('Dolby Rosella（builtin PHRTF）渲染 Near / Mid / Far、reset 与交互�
       },
     }, 1);
     assert.ok(muted.every((v) => Math.abs(v) < 1e-6), 'rosella muted');
-    assert.ok(scenes.at(-1).subarray(45, 61).some((v) => v > 1e-3), 'rosella scene levels');
+    const last = scenes.at(-1);
+    assert.ok(last.subarray(0, 45).every((v) => Number.isFinite(v) && Math.abs(v) <= 1), 'rosella positions');
+    assert.ok(last.subarray(45, 61).some((v) => v > 1e-3), 'rosella scene levels');
+    assert.deepEqual([...last.subarray(61)], [0, 0, 0]);
 
     const turned = render(2, rosellaBuiltin, frames.length, 1, {
       opened: (h) => {
@@ -232,6 +189,11 @@ test('Dolby Rosella（builtin PHRTF）渲染 Near / Mid / Far、reset 与交互�
     }, 1);
     assert.notEqual(sha256(turned), sha256(mid));
     assert.ok(turned.every(Number.isFinite) && turned.some((v) => Math.abs(v) > 0.01));
+
+    // Speaker 2.0 没有交互控制与场景
+    render(0, null, 2, 1, {
+      frame: (h) => assert.equal(ex.joc_scene(h, scenePtr), 0),
+    });
   } finally {
     ex.joc_free(gainsPtr, 16 * 4);
     ex.joc_free(scenePtr, SCENE_FLOATS * 4);
@@ -239,16 +201,15 @@ test('Dolby Rosella（builtin PHRTF）渲染 Near / Mid / Far、reset 与交互�
 });
 
 test('实时倍率', () => {
-  const field = hrtf('D2');
   const seconds = (frames.length * FRAME) / 48000;
   const rates = {};
-  for (const [name, mode, data] of [['speaker', 0, null], ['binaural', 1, field], ['rosella', 2, rosellaBuiltin]]) {
+  for (const [name, mode, data] of [['speaker', 0, null], ['rosella', 2, rosellaBuiltin], ['rosellaD2', 2, rosellaModel('D2')]]) {
     render(mode, data); // 预热
     const started = performance.now();
     render(mode, data, frames.length, 4);
     rates[name] = ((seconds * 4) / ((performance.now() - started) / 1000)).toFixed(1);
   }
-  console.log(`joc.wasm 实时倍率：Speaker 2.0 ${rates.speaker}x，SADIE II ${rates.binaural}x，Rosella ${rates.rosella}x`);
-  assert.ok(Number(rates.binaural) > 1, 'binaural rendering is slower than real time');
+  console.log(`joc.wasm 实时倍率：Speaker 2.0 ${rates.speaker}x，Rosella Studio2F ${rates.rosella}x，Rosella SADIE D2 ${rates.rosellaD2}x`);
   assert.ok(Number(rates.rosella) > 1, 'rosella rendering is slower than real time');
+  assert.ok(Number(rates.rosellaD2) > 1, 'rosella D2 rendering is slower than real time');
 });

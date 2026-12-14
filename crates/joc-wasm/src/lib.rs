@@ -6,8 +6,8 @@
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
 
+use joc_core::binaural::head_rotation;
 use joc_core::eac3_dec::StandaloneEc3Decoder;
-use joc_core::sofa_binaural::head_rotation;
 use joc_core::stream::{BinauralProfile, Mode, Stream, StreamConfig, StreamInfo};
 
 thread_local! {
@@ -53,8 +53,8 @@ pub unsafe extern "C" fn joc_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// `mode`: 0 = speaker 2.0, 1 = binaural (SADIE II `.jochrtf`), 2 = Dolby Rosella
-/// (`.personalized_headphone` JSON), 3 = Apple Spatial Audio (`.appleir` pack).
+/// `mode`: 0 = speaker 2.0, 2 = Dolby Rosella (`.personalized_headphone` JSON),
+/// 3 = Apple Spatial Audio (`.appleir` pack). `mode = 1`（旧 SADIE II 双耳）已并入 Rosella。
 /// `hrtf` carries the model bytes and may be null for speaker.
 /// `profile`: 0 near, 1 mid, 2 far.
 ///
@@ -81,10 +81,17 @@ pub unsafe extern "C" fn joc_open(
         _ => BinauralProfile::Mid,
     };
     let mode = match mode {
-        1 => Mode::Binaural,
+        0 => Mode::Speaker20,
         2 => Mode::Rosella,
         3 => Mode::Apple,
-        _ => Mode::Speaker20,
+        1 => {
+            set_error("SADIE II binaural mode has been replaced by Dolby Rosella (mode = 2)".into());
+            return std::ptr::null_mut();
+        }
+        other => {
+            set_error(format!("unsupported JOC render mode {other}"));
+            return std::ptr::null_mut();
+        }
     };
     let config = StreamConfig {
         mode,

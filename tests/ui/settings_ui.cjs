@@ -68,31 +68,29 @@ async function openContext(browser, { width = 1280, height = 900, colorScheme = 
       const savedPlay = await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).playback);
       assert.deepEqual({ wifi: savedPlay.wifi, cellular: savedPlay.cellular, spatial: savedPlay.spatial }, { wifi: 'hires', cellular: 'efficient', spatial: 'always' });
       assert.equal(await page.locator('#play-quality .set-tiers >> nth=1 >> [aria-checked="true"]').textContent().then((s) => /HE-AAC/.test(s)), true);
-      // 空间音频：SADIE II 双耳（20 套 HRTF）、Dolby Rosella（Near/Mid/Far + 自定义 PHRTF 导入）与 Apple 空间音频（General / Movie）共存
-      const hrtfSelect = page.getByRole('combobox', { name: 'HRTF' });
+      // 空间音频：Dolby Rosella（Near/Mid/Far + 内置 Studio2F 与 20 套 SADIE II 头模 + 自定义 PHRTF 导入）与 Apple 空间音频（General / Movie）共存
+      const rosellaModelSelect = page.getByRole('combobox', { name: 'HRTF 模型 (PHRTF)' });
       const rosellaGroup = page.getByRole('radiogroup', { name: 'Rosella 距离档位' });
       const rosellaImport = page.getByRole('button', { name: '导入模型' });
       const applePresetSelect = page.getByRole('combobox', { name: 'Apple 耳机预设' });
-      await page.getByRole('radio', { name: '双耳 (SADIE II)', exact: true }).click();
-      assert.equal(await hrtfSelect.isVisible(), true);
-      assert.equal(await rosellaGroup.isVisible(), false);
-      assert.equal(await applePresetSelect.isVisible(), false);
-      assert.equal(await hrtfSelect.locator('option').count(), 20);
-      await hrtfSelect.selectOption('H10');
+      assert.equal(await page.getByRole('radio', { name: '双耳 (SADIE II)', exact: true }).count(), 0);
       await page.getByRole('radio', { name: 'Dolby Rosella', exact: true }).click();
-      assert.equal(await hrtfSelect.isVisible(), false);
       assert.equal(await rosellaGroup.isVisible(), true);
+      assert.equal(await rosellaModelSelect.isVisible(), true);
       assert.equal(await rosellaImport.isVisible(), true);
       assert.equal(await applePresetSelect.isVisible(), false);
+      // builtin + 20 套 SADIE II（不含隐藏的 __custom__ 占位）
+      assert.equal(await rosellaModelSelect.locator('option:not([hidden])').count(), 21);
+      await rosellaModelSelect.selectOption('H10');
       await rosellaGroup.getByRole('radio', { name: 'Far', exact: true }).click();
       await page.getByRole('radio', { name: 'Apple 空间音频', exact: true }).click();
-      assert.equal(await hrtfSelect.isVisible(), false);
+      assert.equal(await rosellaModelSelect.isVisible(), false);
       assert.equal(await rosellaGroup.isVisible(), false);
       assert.equal(await applePresetSelect.isVisible(), true);
       await applePresetSelect.selectOption('Movie');
       const savedJoc = await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).joc);
-      assert.deepEqual({ mode: savedJoc.mode, dataset: savedJoc.dataset, rosellaProfile: savedJoc.rosellaProfile, applePreset: savedJoc.applePreset },
-        { mode: 'apple', dataset: 'H10', rosellaProfile: 'far', applePreset: 'Movie' });
+      assert.deepEqual({ mode: savedJoc.mode, rosellaModel: savedJoc.rosellaModel, rosellaProfile: savedJoc.rosellaProfile, applePreset: savedJoc.applePreset },
+        { mode: 'apple', rosellaModel: 'H10', rosellaProfile: 'far', applePreset: 'Movie' });
       // 方向键切换 Wi-Fi 音质（从 hires 左移到 lossless）
       await page.locator('#play-quality .set-tiers >> nth=0 >> [aria-checked="true"]').focus();
       await page.keyboard.press('ArrowLeft');
