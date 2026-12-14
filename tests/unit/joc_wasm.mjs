@@ -33,6 +33,7 @@ for (let sample = 0; sample < frames.length * FRAME; sample++) {
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
 const hrtf = (name) => readFileSync(new URL(`web/joc/hrtf/${name}.jochrtf`, root));
+const rosellaBuiltin = readFileSync(new URL('web/joc/rosella/builtin.personalized_headphone', root));
 
 function error() {
   return new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.joc_error_ptr(), ex.joc_error_len()));
@@ -46,10 +47,10 @@ function copyIn(bytes) {
 
 /** 与 joc/decode-worker.js 相同的调用顺序：每帧 push_eac3、push_pcm、flush_pending，再 pull 干净 */
 /** hooks: { opened(handle)：打开后（设置交互控制），frame(handle)：每帧 flush_pending 之后（取场景） } */
-function render(mode, field, count = frames.length, repeat = 1, hooks = {}) {
+function render(mode, field, count = frames.length, repeat = 1, hooks = {}, profile = 1) {
   let fieldPtr = 0;
   if (field) fieldPtr = copyIn(field);
-  const handle = ex.joc_open(mode, 0, 1, 1473, 5.0, fieldPtr, field ? field.length : 0);
+  const handle = ex.joc_open(mode, 0, profile, 1473, 5.0, fieldPtr, field ? field.length : 0);
   if (fieldPtr) ex.joc_free(fieldPtr, field.length);
   assert.ok(handle, `joc_open: ${error()}`);
   if (hooks.opened) hooks.opened(handle);
@@ -151,25 +152,76 @@ test('交互控制（joc_set_controls）与场景（joc_scene）：默认值逐�
   }
 });
 
-test('无效的 HRTF 报错而不是崩溃', () => {
+test('无效的 HRTF 与 Rosella 模型报错而不是崩溃', () => {
   const junk = new Uint8Array(1024).fill(7);
   const ptr = copyIn(junk);
   const handle = ex.joc_open(1, 0, 1, 1473, 5.0, ptr, junk.length);
   ex.joc_free(ptr, junk.length);
   assert.equal(handle, 0);
   assert.match(error(), /hrtf/i);
+
+  const badJson = new TextEncoder().encode('{"personalized_hrtf":{}}');
+  const rPtr = copyIn(badJson);
+  const rHandle = ex.joc_open(2, 0, 1, 1473, 5.0, rPtr, badJson.length);
+  ex.joc_free(rPtr, badJson.length);
+  assert.equal(rHandle, 0);
+  assert.match(error(), /virtualizer_parameters|hrtf/i);
+});
+
+test('Dolby Rosella（builtin PHRTF）渲染 Near / Mid / Far、reset 与交互控制', () => {
+  const near = render(2, rosellaBuiltin, frames.length, 1, {}, 0);
+  const mid = render(2, rosellaBuiltin, frames.length, 2, {}, 1);
+  const far = render(2, rosellaBuiltin, frames.length, 1, {}, 2);
+  assert.equal(mid.length, (frames.length * FRAME - 448) * 2);
+  for (const buf of [near, mid, far]) {
+    assert.ok(buf.every(Number.isFinite) && buf.some((v) => Math.abs(v) > 0.05));
+  }
+  assert.notEqual(sha256(near), sha256(mid));
+  assert.notEqual(sha256(mid), sha256(far));
+
+  const SCENE_FLOATS = 64;
+  const gainsPtr = ex.joc_alloc(16 * 4);
+  const scenePtr = ex.joc_alloc(SCENE_FLOATS * 4);
+  try {
+    const scenes = [];
+    const muted = render(2, rosellaBuiltin, frames.length, 1, {
+      opened: (h) => {
+        new Float32Array(ex.memory.buffer, gainsPtr, 16).fill(0);
+        assert.equal(ex.joc_set_controls(h, 0, 0, 0, 0, 0, 0, 0, 1, gainsPtr), 0, error());
+      },
+      frame: (h) => {
+        assert.equal(ex.joc_scene(h, scenePtr), 1, error());
+        scenes.push(new Float32Array(ex.memory.buffer, scenePtr, SCENE_FLOATS).slice());
+      },
+    }, 1);
+    assert.ok(muted.every((v) => Math.abs(v) < 1e-6), 'rosella muted');
+    assert.ok(scenes.at(-1).subarray(45, 61).some((v) => v > 1e-3), 'rosella scene levels');
+
+    const turned = render(2, rosellaBuiltin, frames.length, 1, {
+      opened: (h) => {
+        new Float32Array(ex.memory.buffer, gainsPtr, 16).fill(1);
+        assert.equal(ex.joc_set_controls(h, Math.PI / 2, 0, 0, 1, 0, 0, 0.5, 1.5, gainsPtr), 0, error());
+      },
+    }, 1);
+    assert.notEqual(sha256(turned), sha256(mid));
+    assert.ok(turned.every(Number.isFinite) && turned.some((v) => Math.abs(v) > 0.01));
+  } finally {
+    ex.joc_free(gainsPtr, 16 * 4);
+    ex.joc_free(scenePtr, SCENE_FLOATS * 4);
+  }
 });
 
 test('实时倍率', () => {
   const field = hrtf('D2');
   const seconds = (frames.length * FRAME) / 48000;
   const rates = {};
-  for (const [name, mode, data] of [['speaker', 0, null], ['binaural', 1, field]]) {
+  for (const [name, mode, data] of [['speaker', 0, null], ['binaural', 1, field], ['rosella', 2, rosellaBuiltin]]) {
     render(mode, data); // 预热
     const started = performance.now();
     render(mode, data, frames.length, 4);
     rates[name] = ((seconds * 4) / ((performance.now() - started) / 1000)).toFixed(1);
   }
-  console.log(`joc.wasm 实时倍率：Speaker 2.0 ${rates.speaker}x，Binaural ${rates.binaural}x`);
+  console.log(`joc.wasm 实时倍率：Speaker 2.0 ${rates.speaker}x，SADIE II ${rates.binaural}x，Rosella ${rates.rosella}x`);
   assert.ok(Number(rates.binaural) > 1, 'binaural rendering is slower than real time');
+  assert.ok(Number(rates.rosella) > 1, 'rosella rendering is slower than real time');
 });

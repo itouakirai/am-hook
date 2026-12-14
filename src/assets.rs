@@ -124,11 +124,14 @@ pub static ASSETS: &[Asset] = &[
     asset!("ec3/decode-worker.js"),
     asset!("ec3/runtime.mjs"),
     asset!("ec3/ec3.wasm"),
-    // JOC 对象渲染（E-AC-3 Dolby Atmos -> Speaker 2.0 / 双耳）：Worker、渲染器（crates/joc-wasm 编译产物）、
-    // 低延迟输出端（AudioWorklet）、双耳的声场界面（按需加载），以及双耳用的 HRTF 场
-    // （约克大学 SADIE II 数据库，Apache-2.0，见 joc/NOTICE.md）
+    // JOC 对象渲染（E-AC-3 Dolby Atmos -> Speaker 2.0 / SADIE II 双耳 / Dolby Rosella / Apple 空间音频）：
+    // Worker、渲染器（crates/joc-wasm 编译产物与 Apple 耳机 DSP 模块）、低延迟输出端（AudioWorklet）、
+    // 声场界面（按需加载）、SADIE II 双耳 HRTF 场（Apache-2.0，见 joc/NOTICE.md）与 Rosella 内置 PHRTF 调校
     asset!("joc/decode-worker.js"),
     asset!("joc/joc.wasm"),
+    asset!("joc/spatial.mjs"),
+    asset!("joc/spatial.wasm"),
+    asset!("joc/rosella/builtin.personalized_headphone"),
     asset!("joc/output-worklet.js"),
     asset!("joc/scene.mjs"),
     asset!("joc/galaxy-buds.mjs"),

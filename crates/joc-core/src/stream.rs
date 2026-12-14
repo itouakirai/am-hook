@@ -11,6 +11,8 @@ use crate::jochrtf::{self, Field};
 use crate::oamd::{self, BedAssignment, OamdUpdate};
 use crate::objects16;
 use crate::qmf::Renderer as JocKernel;
+use crate::rosella::RosellaRuntime;
+use crate::rosella_model;
 use crate::speaker::Speaker20;
 use crate::{fail, ErrorKind, Result, FRAME_SAMPLES, OUTPUT_CHANNELS};
 
@@ -18,6 +20,7 @@ use crate::{fail, ErrorKind, Result, FRAME_SAMPLES, OUTPUT_CHANNELS};
 pub enum Mode {
     Speaker20,
     Binaural,
+    Rosella,
     /// Reconstructed `[16][1536]` frames, for the comparison harness.
     Objects16,
 }
@@ -125,6 +128,7 @@ pub struct Stream {
     kernel: JocKernel,
     speaker: Speaker20,
     binaural: Option<BinauralRuntime>,
+    rosella: Option<RosellaRuntime>,
     bed5: Vec<f32>,
     lfe: Vec<f32>,
     objects16: Vec<f32>,
@@ -153,6 +157,20 @@ impl Stream {
         } else {
             None
         };
+        let rosella = if config.mode == Mode::Rosella {
+            let Some(bytes) = config.hrtf.as_deref() else {
+                return fail(
+                    ErrorKind::HrtfNotFound,
+                    "render",
+                    "Rosella playback needs a .personalized_headphone model",
+                );
+            };
+            let model = rosella_model::load_personalized_headphone(bytes)?;
+            let runtime = RosellaRuntime::open(model, config.binaural_profile as u32)?;
+            Some(runtime)
+        } else {
+            None
+        };
         Ok(Self {
             config,
             reader: FrameReader::new(),
@@ -170,6 +188,7 @@ impl Stream {
             kernel: JocKernel::new(),
             speaker: Speaker20::new(),
             binaural,
+            rosella,
             bed5: Vec::new(),
             lfe: Vec::new(),
             objects16: vec![0.0; OUTPUT_CHANNELS * FRAME_SAMPLES],
@@ -195,15 +214,24 @@ impl Stream {
         if let Some(binaural) = self.binaural.as_mut() {
             binaural.set_controls(controls);
         }
+        if let Some(rosella) = self.rosella.as_mut() {
+            rosella.set_controls(controls);
+        }
     }
 
     pub fn controls(&self) -> Option<Controls> {
-        self.binaural.as_ref().map(BinauralRuntime::controls)
+        if let Some(binaural) = self.binaural.as_ref() {
+            return Some(binaural.controls());
+        }
+        self.rosella.as_ref().map(RosellaRuntime::controls)
     }
 
     /// The binaural objects' positions and levels since the previous call (`None` for speaker 2.0).
     pub fn take_scene(&mut self) -> Option<Scene> {
-        self.binaural.as_mut().map(BinauralRuntime::take_scene)
+        if let Some(binaural) = self.binaural.as_mut() {
+            return Some(binaural.take_scene());
+        }
+        self.rosella.as_mut().map(RosellaRuntime::take_scene)
     }
 
     pub fn reset(&mut self) {
@@ -226,6 +254,9 @@ impl Stream {
         self.speaker.reset();
         if let Some(binaural) = self.binaural.as_mut() {
             binaural.reset();
+        }
+        if let Some(rosella) = self.rosella.as_mut() {
+            rosella.reset();
         }
         self.info.frames_in = 0;
         self.info.frames_out = 0;
@@ -499,6 +530,21 @@ impl Stream {
             for value in rendered {
                 self.output.push(value as f32);
             }
+        } else if let Some(rosella) = self.rosella.as_mut() {
+            rosella.submit_frame(
+                &self.objects16,
+                update,
+                frames_out as i64,
+                entry.outer_offset,
+                i64::from(self.config.object_delay_samples),
+            )?;
+            let mut rendered = Vec::new();
+            rosella.take_output(&mut rendered);
+            self.info.samples_out += (rendered.len() / 2) as u64;
+            self.output.reserve(rendered.len());
+            for value in rendered {
+                self.output.push(value as f32);
+            }
         } else {
             let mut buffer = vec![0.0f64; FRAME_SAMPLES * 2];
             self.speaker.process(&self.objects16, update, &mut buffer);
@@ -582,6 +628,16 @@ impl Stream {
                     self.output.push(value as f32);
                 }
             }
+        } else if let Some(rosella) = self.rosella.as_mut() {
+            let capacity = rosella.finish_capacity(self.config.tail_seconds);
+            let mut tail = Vec::new();
+            rosella.finish(capacity, &mut tail)?;
+            if !tail.is_empty() {
+                self.output.reserve(tail.len());
+                for value in tail {
+                    self.output.push(value as f32);
+                }
+            }
         }
         self.info.ended = true;
         Ok(())
@@ -589,7 +645,10 @@ impl Stream {
 
     /// Number of output frames the binaural tail still holds (for UI progress).
     pub fn tail_capacity(&self) -> u32 {
-        self.binaural
+        if let Some(runtime) = self.binaural.as_ref() {
+            return runtime.finish_capacity(self.config.tail_seconds);
+        }
+        self.rosella
             .as_ref()
             .map(|runtime| runtime.finish_capacity(self.config.tail_seconds))
             .unwrap_or(0)

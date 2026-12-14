@@ -190,6 +190,7 @@ class SpatialScene {
     this.nextDraw = 0;
     this.build();
     this.unsubscribe = player.onSpatial((state) => { this.state = state; this.renderMixer(); this.renderReadout(); });
+    this.unsubJoc = typeof player.onJocChange === 'function' ? player.onJocChange(() => this.renderEngineBar()) : () => {};
     // 键盘只在声场里处理（焦点在对话框内），处理过的键不再传给播放器的快捷键；空格等照常播放 / 暂停
     this.root.addEventListener('keydown', (e) => this.keyDown(e));
     this.root.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -235,11 +236,12 @@ class SpatialScene {
     this.bindPointer();
 
     this.status = el('span', 'joc-scene-status');
+    this.engineBar = this.buildEngineBar();
     const close = button('joc-scene-close', '', t('scene.close'));
     close.setAttribute('aria-label', t('scene.close'));
     close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     close.addEventListener('click', () => this.close());
-    const top = el('header', 'joc-scene-top', el('h2', 'joc-scene-title', t('scene.title')), this.status, close);
+    const top = el('header', 'joc-scene-top', el('h2', 'joc-scene-title', t('scene.title')), this.engineBar, this.status, close);
 
     this.message = el('p', 'joc-scene-message');
     this.message.hidden = true;
@@ -308,6 +310,12 @@ class SpatialScene {
 
     this.focusSlider = this.slider(t('scene.focus'), t('scene.focusTip'), 0, 1, 0.05, (value) => this.update({ focus: value }));
     this.heightSlider = this.slider(t('scene.height'), t('scene.heightTip'), 1, 3, 0.1, (value) => this.update({ height: value }));
+    this.layers = [1, 2, 4].map((bit) => {
+      const label = t(`scene.layer${bit}`);
+      const node = this.toggleButton(label, label, () => this.update({ layers: (this.state.layers ?? 7) ^ bit }));
+      node.hidden = true;
+      return node;
+    });
 
     const reset = button('joc-scene-action', t('scene.reset'));
     this.resetButton = reset;
@@ -317,14 +325,94 @@ class SpatialScene {
     this.readout = el('span', 'joc-scene-readout');
 
     const controls = el('div', 'joc-scene-controls',
-      views, ...toggles, this.focusSlider.root, this.heightSlider.root, reset, restore, this.readout);
+      views, ...toggles, ...this.layers, this.focusSlider.root, this.heightSlider.root, reset, restore, this.readout);
     const touch = window.matchMedia('(pointer: coarse)').matches;
     const hint = el('p', 'joc-scene-hint', t(touch ? 'scene.hintTouch' : 'scene.hint'), ' ', el('span', 'joc-scene-notice', t('scene.notice')));
     this.bottom = el('footer', 'joc-scene-bottom', this.mixer, controls, hint);
     root.append(this.canvas, top, this.message, this.bottom);
     this.renderToggles();
+    this.renderEngineBar();
     this.renderMixer();
     this.renderReadout();
+  }
+
+  /** 顶栏实时 A/B 切换栏：SADIE II / Dolby Rosella / Apple 空间音频，以及各引擎对应的 HRTF / 距离档位 / 预设 */
+  buildEngineBar() {
+    const state = typeof this.player.jocState === 'function' ? this.player.jocState() : null;
+    const bar = el('div', 'joc-scene-ab');
+    if (!state || !state.editable) { bar.hidden = true; return bar; }
+
+    this.engineButtons = {};
+    const modes = el('div', 'joc-scene-segment');
+    modes.setAttribute('role', 'radiogroup');
+    modes.setAttribute('aria-label', t('scene.engineSwitch'));
+    for (const [mode, key] of [
+      ['binaural', 'set.joc.binauralShort'],
+      ['rosella', 'set.joc.rosellaShort'],
+      ['apple', 'set.joc.appleShort'],
+    ]) {
+      const opt = button('joc-scene-segment-option', t(key));
+      opt.setAttribute('role', 'radio');
+      opt.addEventListener('click', () => this.player.setJoc({ mode }));
+      this.engineButtons[mode] = opt;
+      modes.append(opt);
+    }
+
+    this.sadieSelect = document.createElement('select');
+    this.sadieSelect.className = 'joc-scene-select';
+    this.sadieSelect.setAttribute('aria-label', t('set.jocDataset'));
+    for (const name of state.datasets || []) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      this.sadieSelect.append(opt);
+    }
+    this.sadieSelect.addEventListener('change', () => this.player.setJoc({ dataset: this.sadieSelect.value }));
+
+    this.rosellaButtons = {};
+    this.rosellaGroup = el('div', 'joc-scene-segment');
+    this.rosellaGroup.setAttribute('role', 'radiogroup');
+    this.rosellaGroup.setAttribute('aria-label', t('set.jocRosellaProfile'));
+    for (const profile of state.rosellaProfiles || ['near', 'mid', 'far']) {
+      const opt = button('joc-scene-segment-option', t(`set.jocRosella.${profile}`));
+      opt.setAttribute('role', 'radio');
+      opt.addEventListener('click', () => this.player.setJoc({ rosellaProfile: profile }));
+      this.rosellaButtons[profile] = opt;
+      this.rosellaGroup.append(opt);
+    }
+
+    this.appleButtons = {};
+    this.appleGroup = el('div', 'joc-scene-segment');
+    this.appleGroup.setAttribute('role', 'radiogroup');
+    this.appleGroup.setAttribute('aria-label', t('set.jocApplePreset'));
+    for (const preset of ['General', 'Movie']) {
+      const opt = button('joc-scene-segment-option', preset);
+      opt.setAttribute('role', 'radio');
+      opt.addEventListener('click', () => this.player.setJoc({ applePreset: preset }));
+      this.appleButtons[preset] = opt;
+      this.appleGroup.append(opt);
+    }
+
+    bar.append(modes, this.sadieSelect, this.rosellaGroup, this.appleGroup);
+    return bar;
+  }
+
+  renderEngineBar() {
+    if (!this.engineButtons || typeof this.player.jocState !== 'function') return;
+    const s = this.player.jocState();
+    for (const [mode, node] of Object.entries(this.engineButtons)) {
+      node.setAttribute('aria-checked', String(s.mode === mode));
+    }
+    this.sadieSelect.hidden = s.mode !== 'binaural';
+    this.sadieSelect.value = s.dataset || 'D2';
+    this.rosellaGroup.hidden = s.mode !== 'rosella';
+    for (const [profile, node] of Object.entries(this.rosellaButtons)) {
+      node.setAttribute('aria-checked', String((s.rosellaProfile || 'mid') === profile));
+    }
+    this.appleGroup.hidden = s.mode !== 'apple';
+    for (const [preset, node] of Object.entries(this.appleButtons)) {
+      node.setAttribute('aria-checked', String((s.applePreset || 'General') === preset));
+    }
   }
 
   toggleButton(label, title, onClick) {
@@ -462,6 +550,7 @@ class SpatialScene {
   }
 
   renderMixer() {
+    this.layers.forEach((node, i) => node.setAttribute('aria-pressed', String(Boolean((this.state.layers ?? 7) & (1 << i)))));
     const solo = this.state.solo || [];
     const mute = this.state.mute || [];
     for (let index = 0; index <= OBJECTS; index++) {
@@ -492,7 +581,7 @@ class SpatialScene {
       turn: t(yaw >= 0 ? 'scene.turnLeft' : 'scene.turnRight'), yaw: deg(yaw),
       tilt: t(pitch >= 0 ? 'scene.tiltUp' : 'scene.tiltDown'), pitch: deg(pitch),
     })];
-    if (this.state.x || this.state.y) parts.push(t('scene.position', { x: (this.state.x || 0).toFixed(1), y: (this.state.y || 0).toFixed(1) }));
+    if (!this.isApple() && (this.state.x || this.state.y)) parts.push(t('scene.position', { x: (this.state.x || 0).toFixed(1), y: (this.state.y || 0).toFixed(1) }));
     this.readout.textContent = parts.join(' · ');
   }
 
@@ -738,8 +827,8 @@ class SpatialScene {
       this.close();
       return;
     }
-    // 滑块自己用方向键
-    if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || e.altKey) return;
+    // 滑块与下拉框自己用方向键
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.ctrlKey || e.metaKey || e.altKey) return;
     const turn = 0.12;
     switch (e.key) {
       case 'ArrowLeft': this.pose({ yaw: (this.state.yaw || 0) + turn }); break;
@@ -766,6 +855,7 @@ class SpatialScene {
     document.removeEventListener('pointerlockchange', this.onLockChange);
     this.resize.disconnect();
     this.unsubscribe();
+    this.unsubJoc();
     if (this.engine) this.engine.watchScene(false);
     this.root.remove();
     if (this.previousFocus && this.previousFocus.focus) this.previousFocus.focus();
@@ -798,26 +888,43 @@ class SpatialScene {
     this.draw();
   }
 
+  isApple() { return Boolean(this.engine && this.engine.mode === 'apple'); }
+
   /** 跟上播放器当前的引擎（换曲会换引擎），更新状态行与提示 */
   follow() {
     const engine = this.player.spatialEngine();
-    if (engine !== this.engine) {
-      if (this.engine) this.engine.watchScene(false);
+    const mode = engine ? engine.mode : null;
+    if (engine !== this.engine || mode !== this.engineMode) {
+      if (this.engine && engine !== this.engine) this.engine.watchScene(false);
       this.engine = engine;
+      this.engineMode = mode;
       if (engine) engine.watchScene(true);
       for (const object of this.objects) { object.pos = null; object.target = null; object.trail = []; object.level = 0; }
     }
+    const apple = this.isApple();
+    const rosella = Boolean(engine && engine.mode === 'rosella');
+    const headphone = Boolean(engine && (engine.mode === 'binaural' || rosella || apple));
+    // Apple 空间音频不支持房间内走动、聚焦与仰角倍率，但支持直达声 / 早期反射 / 后期混响三层开关；
+    // SADIE II 与 Dolby Rosella 均支持完整 3D 交互控制
+    this.focusSlider.root.hidden = apple;
+    this.heightSlider.root.hidden = apple;
+    this.walkButton.hidden = apple;
+    if (apple && this.walk) { this.walk = false; this.renderToggles(); }
+    for (const node of this.layers) node.hidden = !apple;
+
     let message = '';
     if (!engine) message = t('scene.waiting');
-    else if (engine.mode !== 'binaural') message = t('scene.speaker');
+    else if (!headphone) message = t('scene.speaker');
     else if (!engine.live) message = t('scene.noLive');
     if (this.message.textContent !== message) {
       this.message.textContent = message;
       this.message.hidden = !message;
     }
     const parts = [];
-    if (engine && engine.mode === 'binaural') {
-      parts.push(`HRTF ${engine.dataset}`);
+    if (headphone) {
+      if (apple) parts.push(`Apple · ${engine.applePreset}`);
+      else if (rosella) parts.push(`Rosella · ${t(`set.jocRosella.${engine.rosellaProfile || 'mid'}`)} (${engine.rosellaCustomName || 'Studio2F'})`);
+      else parts.push(`SADIE · ${engine.dataset}`);
       if (engine.live && engine.lead != null) {
         const context = engine.context;
         const output = (context.outputLatency || context.baseLatency || 0) * 1000;
@@ -831,7 +938,7 @@ class SpatialScene {
   /** 巡游与键盘走动，然后把这一帧的朝向 / 站位交给播放器 */
   animate(dt) {
     if (this.tour) this.pose({ yaw: ((this.state.yaw || 0) + TOUR_SPEED * dt) % TAU });
-    if (this.keys.size) {
+    if (this.keys.size && !this.isApple()) {
       const speed = 2.2 * dt;
       const axes = headAxes(this.state.yaw || 0, 0);
       let forward = 0;
@@ -896,6 +1003,14 @@ class SpatialScene {
       this.lastScene = scene;
       for (let i = 0; i < OBJECTS; i++) {
         const object = this.objects[i];
+        if (!Number.isFinite(scene[i * 3])) {
+          object.target = null;
+          object.pos = null;
+          object.trail = [];
+          object.rms = 0;
+          object.level = 0;
+          continue;
+        }
         object.target = [scene[i * 3], scene[i * 3 + 1], scene[i * 3 + 2]];
         if (!object.pos) object.pos = object.target.slice();
         object.rms = scene[45 + i + 1];
@@ -921,13 +1036,13 @@ class SpatialScene {
     return previous + (level - previous) * (1 - Math.exp(-dt * rate));
   }
 
-  /** 世界坐标里的对象位置（高度倍率与渲染器一致） */
+  /** 世界坐标里的对象位置（高度倍率与渲染器一致；Apple 模式不放大仰角） */
   objectWorld(adm) {
-    const height = this.state.height || 1;
+    const height = this.isApple() ? 1 : (this.state.height || 1);
     return [adm[0] * MIX_RADIUS, adm[1] * MIX_RADIUS, clamp(adm[2] * height, -1, 1) * MIX_RADIUS];
   }
 
-  listener() { return [this.state.x || 0, this.state.y || 0, this.state.z || 0]; }
+  listener() { return this.isApple() ? [0, 0, 0] : [this.state.x || 0, this.state.y || 0, this.state.z || 0]; }
 
   /** 相机：俯瞰时绕房间中心，第一人称时在头部 */
   setupCamera() {
@@ -1222,7 +1337,7 @@ class SpatialScene {
     // 用局部 up 轴旋转耳朵与发旋来表现 roll，头部轮廓保持圆形。
     const headAngle = upTip ? Math.atan2(upTip.y - center.y, upTip.x - center.x) - Math.PI / 2 : 0;
     // 面朝方向的光束（聚焦越强越亮）与视线
-    const focus = this.state.focus || 0;
+    const focus = this.isApple() ? 0 : (this.state.focus || 0);
     const reach = 1.8 + focus * 1.5;
     const spread = 0.55 - focus * 0.25;
     const beam = [0, 1, 2].map((k) => {

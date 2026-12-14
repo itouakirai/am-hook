@@ -10,6 +10,7 @@
 //   pickVariant(variants, o)    按首选音质与降级顺序（fallbackChain）选歌曲的变体，classify 为变体的种类
 
 const STORAGE_KEY = 'am-hook:settings';
+const ROSELLA_KEY = 'am-hook:rosella-phrtf';
 
 /** iTunes 标签中可选写入的字段（与 amd.wol.moe 的「嵌入标签字段」相同） */
 export const TAG_FIELDS = [
@@ -146,9 +147,13 @@ export const OPTIONS = {
   },
   // JOC 对象渲染（E-AC-3 Dolby Atmos，player.js 的 JocEngine）：off 为浏览器自己的解码（MSE / 内置 EC-3 PCM）
   joc: {
-    mode: ['off', 'speaker', 'binaural'],
-    // 双耳渲染的 HRTF：约克大学 SADIE II 数据库的 20 位受试者（web/joc/hrtf/*.jochrtf）
+    mode: ['off', 'speaker', 'binaural', 'rosella', 'apple'],
+    // SADIE II 双耳渲染的 HRTF：约克大学 SADIE II 数据库的 20 位受试者（web/joc/hrtf/*.jochrtf）
     dataset: ['D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'],
+    // Dolby Rosella 距离档位（对应模型内的 Near / Mid / Far 房间耦合参数）
+    rosellaProfile: ['near', 'mid', 'far'],
+    // Apple 空间音频的耳机脉冲响应预设（仅用于 Atmos E-AC-3）
+    applePreset: ['General', 'Movie'],
   },
 };
 
@@ -241,6 +246,12 @@ export const DEFAULTS = {
     // 输出衰减（dB，-60–0）：15 个对象叠加可能超过满刻度，削波时播放器会提示
     gain: 0,
     dataset: 'D2',
+    rosellaProfile: 'mid',
+    // 用户导入的自定义 .personalized_headphone 展示名（空字符串表示使用内置 Studio2F 默认调校）
+    rosellaCustomName: '',
+    // 自定义模型变更计数，供播放器判断是否需要重新打开渲染器
+    rosellaRev: 0,
+    applePreset: 'General',
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿（dB，-20–0）：全景声及其双耳、缩混版本通常比立体声母带小声，
     // 调低立体声让切歌时音量接近
     stereoGain: 0,
@@ -288,6 +299,10 @@ function clean(section, raw) {
       mode: oneOf(r.mode, OPTIONS.joc.mode, d.mode),
       gain: int(r.gain, -60, 0, d.gain),
       dataset: oneOf(r.dataset, OPTIONS.joc.dataset, d.dataset),
+      rosellaProfile: oneOf(r.rosellaProfile, OPTIONS.joc.rosellaProfile, d.rosellaProfile),
+      rosellaCustomName: typeof r.rosellaCustomName === 'string' ? r.rosellaCustomName.trim().slice(0, 120) : d.rosellaCustomName,
+      rosellaRev: int(r.rosellaRev, 0, 1e9, d.rosellaRev),
+      applePreset: oneOf(r.applePreset, OPTIONS.joc.applePreset, d.applePreset),
       stereoGain: int(r.stereoGain, -20, 0, d.stereoGain),
     };
   }
@@ -379,6 +394,9 @@ export const prefs = {
     return get(section);
   },
   reset(section) {
+    if (section === 'joc') {
+      try { localStorage.removeItem(ROSELLA_KEY); } catch {}
+    }
     state = { ...state, [section]: clean(section, null) };
     store();
     emit(section);
@@ -389,6 +407,34 @@ export const prefs = {
     return () => listeners.delete(fn);
   },
 };
+
+/** 读取用户导入的自定义 Dolby Rosella .personalized_headphone JSON（约 57–120 KB），未设置时为 null */
+export function getRosellaPhrtf() {
+  try {
+    const raw = localStorage.getItem(ROSELLA_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.text === 'string' && parsed.text.length > 0) {
+      return { name: typeof parsed.name === 'string' ? parsed.name : '', text: parsed.text };
+    }
+  } catch {}
+  return null;
+}
+
+/** 保存已校验通过的自定义 .personalized_headphone 模型，并通知播放器重新打开 */
+export function setRosellaPhrtf(name, text) {
+  const label = String(name || 'Custom PHRTF').trim().slice(0, 120) || 'Custom PHRTF';
+  try { localStorage.setItem(ROSELLA_KEY, JSON.stringify({ name: label, text })); } catch (err) {
+    throw new Error(err && err.message ? err.message : 'Unable to save custom PHRTF');
+  }
+  prefs.set('joc', { rosellaCustomName: label, rosellaRev: (state.joc.rosellaRev || 0) + 1 });
+}
+
+/** 清除自定义模型，恢复内置 Studio2F 默认调校 */
+export function clearRosellaPhrtf() {
+  try { localStorage.removeItem(ROSELLA_KEY); } catch {}
+  prefs.set('joc', { rosellaCustomName: '', rosellaRev: (state.joc.rosellaRev || 0) + 1 });
+}
 
 // 其他标签页修改后同步
 addEventListener('storage', (event) => {

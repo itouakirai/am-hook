@@ -1939,11 +1939,18 @@ html[dir="rtl"] .lyrics-controls .player .volume::-moz-range-track { background:
   color: rgba(255, 255, 255, .5); font-size: 11px; font-weight: 600;
 }
 .quality-panel-status { margin: 4px 0; padding: 0 6px; color: rgba(255, 255, 255, .55); font-size: 12px; }
-/* E-AC-3 曲目的 JOC 开关（关闭 / Speaker 2.0 / 双耳），同设置中心的分段按钮 */
+/* E-AC-3 曲目的 JOC 开关（关闭 / 2.0 / SADIE / Rosella / Apple），同设置中心的分段按钮 */
 .quality-panel-joc { display: flex; gap: 2px; margin: 0 6px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, .08); }
+.quality-panel-joc-sub { margin-top: 4px; }
+.quality-panel-joc-row { margin: 4px 6px 0; }
+.quality-panel-joc-select {
+  width: 100%; padding: 6px 10px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 8px;
+  background: rgba(255, 255, 255, .08); color: #fff; font: inherit; font-size: 12px; color-scheme: dark; cursor: pointer;
+}
+.quality-panel-joc-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .quality-panel-joc-option {
-  flex: 1; min-width: 0; padding: 5px 4px; border: 0; border-radius: 7px; background: transparent; color: rgba(255, 255, 255, .7);
-  font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  flex: 1; min-width: 0; padding: 5px 3px; border: 0; border-radius: 7px; background: transparent; color: rgba(255, 255, 255, .7);
+  font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent;
 }
 .quality-panel-joc-option[aria-checked="true"] { background: rgba(255, 255, 255, .2); color: #fff; font-weight: 600; }
 @media (hover: hover) and (pointer: fine) { .quality-panel-joc-option[aria-checked="false"]:hover { background: rgba(255, 255, 255, .1); } }
@@ -1972,9 +1979,16 @@ html[dir="rtl"] .lyrics-controls .player .volume::-moz-range-track { background:
 .joc-scene.is-locked .joc-scene-top, .joc-scene.is-locked .joc-scene-bottom { opacity: 0; }
 .joc-scene.is-locked .joc-scene-top > *, .joc-scene.is-locked .joc-scene-bottom > * { pointer-events: none; }
 .joc-scene.is-look .joc-scene-canvas, .joc-scene.is-look .joc-scene-canvas:active { cursor: crosshair; }
-.joc-scene-top { display: flex; align-items: center; gap: 12px; padding: max(14px, env(safe-area-inset-top)) 16px 0; }
+.joc-scene-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: max(14px, env(safe-area-inset-top)) 16px 0; }
 .joc-scene-title { margin: 0; color: #fff; font-size: 17px; font-weight: 700; }
-.joc-scene-status { flex: 1; min-width: 0; overflow: hidden; color: rgba(255, 255, 255, .5); font-size: 12px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.joc-scene-ab { display: flex; align-items: center; gap: 6px; }
+.joc-scene-ab[hidden], .joc-scene-segment[hidden], .joc-scene-select[hidden] { display: none; }
+.joc-scene-select {
+  min-height: 30px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 8px;
+  background: rgba(255, 255, 255, .1); color: #fff; font: inherit; font-size: 12.5px; color-scheme: dark; cursor: pointer;
+}
+.joc-scene-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.joc-scene-status { flex: 1; min-width: 120px; overflow: hidden; color: rgba(255, 255, 255, .55); font-size: 12px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .joc-scene-close {
   display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%;
   background: rgba(255, 255, 255, .1); color: #fff;
@@ -1984,7 +1998,7 @@ html[dir="rtl"] .lyrics-controls .player .volume::-moz-range-track { background:
   align-self: center; max-width: min(520px, calc(100% - 32px)); margin: 10px 16px 0; padding: 8px 12px; border-radius: 10px;
   background: rgba(245, 180, 84, .14); color: var(--warn); font-size: 12px; line-height: 1.45; text-align: center;
 }
-.joc-scene-message[hidden] { display: none; }
+.joc-scene-message[hidden], .joc-scene-toggle[hidden], .joc-scene-slider[hidden] { display: none; }
 .joc-scene-bottom { display: flex; flex-direction: column; gap: 10px; margin-top: auto; padding: 0 16px max(14px, env(safe-area-inset-bottom)); }
 .joc-scene-mixer { display: flex; gap: 4px; align-self: center; max-width: 100%; overflow-x: auto; padding: 4px; border-radius: 12px; background: rgba(0, 0, 0, .35); scrollbar-width: none; }
 .joc-scene-chip {
@@ -2032,6 +2046,7 @@ html[dir="rtl"] .lyrics-controls .player .volume::-moz-range-track { background:
 .joc-scene-hint { align-self: center; max-width: 760px; margin: 0; color: rgba(255, 255, 255, .4); font-size: 11px; line-height: 1.5; text-align: center; }
 .joc-scene-notice { color: rgba(255, 255, 255, .3); }
 @media (max-width: 600px) {
+  .joc-scene-ab { order: 3; flex-basis: 100%; justify-content: center; flex-wrap: wrap; }
   .joc-scene-slider input { width: 72px; }
   .joc-scene-notice { display: none; }
 }

@@ -54,8 +54,9 @@ pub unsafe extern "C" fn joc_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// `mode`: 0 = speaker 2.0, 1 = binaural.  `hrtf` is the .jochrtf image (binaural
-/// only) and may be null for speaker.  `profile`: 0 near, 1 mid, 2 far.
+/// `mode`: 0 = speaker 2.0, 1 = binaural (SADIE II `.jochrtf`), 2 = Dolby Rosella
+/// (`.personalized_headphone` JSON).  `hrtf` carries the model bytes and may be null for speaker.
+/// `profile`: 0 near, 1 mid, 2 far.
 ///
 /// # Safety
 /// `hrtf` must point to `hrtf_len` readable bytes, or be null.
@@ -79,8 +80,13 @@ pub unsafe extern "C" fn joc_open(
         2 => BinauralProfile::Far,
         _ => BinauralProfile::Mid,
     };
+    let mode = match mode {
+        1 => Mode::Binaural,
+        2 => Mode::Rosella,
+        _ => Mode::Speaker20,
+    };
     let config = StreamConfig {
-        mode: if mode == 1 { Mode::Binaural } else { Mode::Speaker20 },
+        mode,
         gain_db,
         object_delay_samples: object_delay,
         tail_seconds,

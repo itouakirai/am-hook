@@ -3,7 +3,7 @@
 // 通用（主地区、曲库语言、界面语言、wrapper-lite、media-user-token）沿用导航底部的选择面板；
 // 播放（按 Wi-Fi / 移动数据分别选的音质、过渡、空间音频、音量、歌词与字体）与下载（音质、MV、性能、保存、文件名、标签、封面、歌词）
 // 保存在 prefs.mjs，修改立即生效（播放音质从下一首起，JOC 的方式正在播放的曲目随之切换，见 player.js；进行中的下载沿用开始时的设置）。
-import { prefs, OPTIONS, CODEC_GROUPS, TAG_FIELDS, TAG_NAME, DEFAULTS, DEFAULT_FALLBACK, playbackFor, onNetworkChange } from '../prefs.mjs';
+import { prefs, OPTIONS, CODEC_GROUPS, TAG_FIELDS, TAG_NAME, DEFAULTS, DEFAULT_FALLBACK, playbackFor, onNetworkChange, setRosellaPhrtf, clearRosellaPhrtf } from '../prefs.mjs';
 import { formatPath, fitFolder, fitFile, templateIssues, TEMPLATE_VAR_GROUPS, TEMPLATE_SCOPES } from '../download/naming.mjs';
 import { downloads, coverUrl } from '../download/downloads.mjs';
 import { ttmlToLrc } from '../lyrics/lrc.mjs';
@@ -824,7 +824,7 @@ export function mount({ root, signal, onLangChange, toast }) {
     const [mode, syncMode] = radios(t('set.jocMode'), OPTIONS.joc.mode.map((v) => [v, t(`set.joc.${v}`)]), (v) => setJoc({ mode: v }));
     playControls.push(({ joc }) => syncMode(joc.mode));
 
-    // HRTF：SADIE II 数据库的 20 位受试者
+    // HRTF：SADIE II 数据库的 20 位受试者（仅 SADIE II 双耳模式显示）
     const dataset = el('select', { className: 'set-select' }, ...OPTIONS.joc.dataset.map((name) => el('option', { value: name, textContent: name })));
     dataset.setAttribute('aria-label', t('set.jocDataset'));
     dataset.addEventListener('change', () => setJoc({ dataset: dataset.value }));
@@ -832,14 +832,67 @@ export function mount({ root, signal, onLangChange, toast }) {
     datasetRow.querySelector('.set-desc').append(' ', el('a', {
       href: 'https://www.york.ac.uk/sadie-project/database.html', target: '_blank', rel: 'noopener noreferrer', textContent: t('set.jocDatasetLink'),
     }));
+
+    // Dolby Rosella：距离档位（Near / Mid / Far）与 .personalized_headphone 模型（内置 Studio2F 或用户导入的个性化 PHRTF）
+    const [rosellaProfile, syncRosellaProfile] = radios(t('set.jocRosellaProfile'),
+      OPTIONS.joc.rosellaProfile.map((v) => [v, t(`set.jocRosella.${v}`)]), (v) => setJoc({ rosellaProfile: v }));
+    const rosellaProfileRow = row(t('set.jocRosellaProfile'), t('set.jocRosellaProfileDesc'), rosellaProfile);
+    const rosellaName = el('span', { className: 'set-folder-name' });
+    const rosellaFile = el('input', { type: 'file', accept: '.personalized_headphone,.json,application/json', hidden: true });
+    const rosellaImport = el('button', { type: 'button', className: 'set-btn', textContent: t('set.jocRosellaImport') });
+    const rosellaReset = el('button', { type: 'button', className: 'set-btn set-btn-plain', textContent: t('set.jocRosellaBuiltin') });
+    rosellaImport.addEventListener('click', () => { rosellaFile.value = ''; rosellaFile.click(); });
+    rosellaReset.addEventListener('click', () => { clearRosellaPhrtf(); toast(t('set.jocRosellaResetDone')); });
+    rosellaFile.addEventListener('change', async () => {
+      const file = rosellaFile.files && rosellaFile.files[0];
+      if (!file) return;
+      if (file.size > 4 * 1024 * 1024) { toast(t('set.jocRosellaTooLarge')); return; }
+      rosellaImport.disabled = true;
+      try {
+        const text = await file.text();
+        if (window.AmHook && typeof window.AmHook.validateRosella === 'function') {
+          await window.AmHook.validateRosella(text);
+        }
+        let label = file.name.replace(/\.(personalized_headphone|json)$/i, '');
+        try {
+          const meta = JSON.parse(text)?.personalized_hrtf?.phrtf_capture_metadata;
+          if (meta && typeof meta.name === 'string' && meta.name.trim()) label = meta.name.trim();
+          else if (meta && typeof meta.label === 'string' && meta.label.trim()) label = meta.label.trim();
+        } catch {}
+        setRosellaPhrtf(label, text);
+        toast(t('set.jocRosellaImported', { name: label }));
+      } catch (err) {
+        toast(t('set.jocRosellaInvalid', { msg: err && err.message ? err.message : String(err) }));
+      } finally {
+        rosellaImport.disabled = false;
+      }
+    });
+    const rosellaModelRow = row(t('set.jocRosellaModel'), t('set.jocRosellaModelDesc'),
+      el('div', { className: 'set-folder' }, rosellaName, rosellaImport, rosellaReset, rosellaFile));
+
+    // Apple 空间音频耳机预设（General / Movie，仅 Apple 模式显示）
+    const applePreset = el('select', { className: 'set-select' },
+      ...OPTIONS.joc.applePreset.map((name) => el('option', { value: name, textContent: name })));
+    applePreset.setAttribute('aria-label', t('set.jocApplePreset'));
+    applePreset.addEventListener('change', () => setJoc({ applePreset: applePreset.value }));
+    const applePresetRow = row(t('set.jocApplePreset'), t('set.jocApplePresetDesc'), applePreset);
     const gainRow = row(t('set.jocGain'), t('set.jocGainDesc'), dbInput(t('set.jocGain'), -60, 'gain'));
     playControls.push(({ joc }) => {
       dataset.value = joc.dataset;
+      syncRosellaProfile(joc.rosellaProfile || 'mid');
+      rosellaName.textContent = joc.rosellaCustomName || t('set.jocRosellaBuiltinName');
+      rosellaName.classList.toggle('is-empty', !joc.rosellaCustomName);
+      rosellaReset.hidden = !joc.rosellaCustomName;
+      applePreset.value = joc.applePreset;
       datasetRow.hidden = joc.mode !== 'binaural';
+      rosellaProfileRow.hidden = joc.mode !== 'rosella';
+      rosellaModelRow.hidden = joc.mode !== 'rosella';
+      applePresetRow.hidden = joc.mode !== 'apple';
       gainRow.hidden = joc.mode === 'off';
     });
     const spatialSection = section('spatial', 'set.spatialSection',
-      spatialRow, row(t('set.joc'), t('set.jocModeDesc'), mode, { wide: true }), datasetRow, gainRow);
+      spatialRow, row(t('set.joc'), t('set.jocModeDesc'), mode, { wide: true }),
+      datasetRow, rosellaProfileRow, rosellaModelRow, applePresetRow, gainRow);
 
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿
     const volume = section('volume', 'set.volume',

@@ -6,7 +6,8 @@ to stereo in the browser. They come from
 this repository:
 
 - `crates/joc-core` (JOC / EMDF / OAMD parsing, object reconstruction, Speaker
-  2.0 and binaural rendering) and `crates/joc-wasm` (the C ABI the worker
+  2.0, SADIE II binaural, and Dolby Rosella `.personalized_headphone` direct-object
+  binaural rendering) and `crates/joc-wasm` (the C ABI the worker
   calls). The Rust code is a port of the JustOneCacophony reference
   implementation and is available under AGPL-3.0-only or MIT; the MIT text is
   in `crates/joc-core/LICENSE`. `joc.wasm` is built by `scripts/build-wasm.sh`.

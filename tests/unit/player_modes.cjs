@@ -22,23 +22,31 @@ test('EC-3 selects PCM when native playback is unavailable', () => {
   assert.deepEqual(detectModes('ec-3'), ['ec3']);
 });
 
-test('JOC object rendering comes first for EC-3 when enabled: binaural, then Speaker 2.0, then the usual modes', () => {
+test('JOC object rendering comes first for EC-3 when enabled: Apple Spatial, Dolby Rosella, SADIE II binaural, Speaker 2.0, then the usual modes', () => {
   global.Worker = function Worker() {};
   global.AudioContext = function AudioContext() {};
   global.AmDecrypt = { supported: () => true };
   global.MediaSource = { isTypeSupported: () => true };
-  let settings = { mode: 'binaural', gain: 0, dataset: 'D2' };
+  let settings = { mode: 'apple', gain: 0, dataset: 'D2', rosellaProfile: 'mid', applePreset: 'General' };
   useJocSettings({ get: () => settings, set: () => {} });
   try {
+    assert.deepEqual(detectModes('ec-3'), ['apple', 'rosella', 'jocbin', 'joc2', 'mse', 'ec3']);
+    // Spatial engines only apply to E-AC-3 (Dolby Atmos), never ALAC or stereo AAC
+    assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
+    assert.deepEqual(detectModes('mp4a.40.2'), ['mse']);
+    settings = { ...settings, mode: 'rosella' };
+    assert.deepEqual(detectModes('ec-3'), ['rosella', 'jocbin', 'joc2', 'mse', 'ec3']);
+    assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
+    assert.deepEqual(detectModes('mp4a.40.2'), ['mse']);
+    settings = { ...settings, mode: 'binaural' };
     assert.deepEqual(detectModes('ec-3'), ['jocbin', 'joc2', 'mse', 'ec3']);
     settings = { ...settings, mode: 'speaker' };
     assert.deepEqual(detectModes('ec-3'), ['joc2', 'mse', 'ec3']);
-    // only E-AC-3 is affected
     assert.deepEqual(detectModes('alac'), ['mse', 'flac']);
     settings = { ...settings, mode: 'off' };
     assert.deepEqual(detectModes('ec-3'), ['mse', 'ec3']);
     // JOC needs the same Worker / WebAssembly / Web Audio support as the PCM fallback
-    settings = { ...settings, mode: 'speaker' };
+    settings = { ...settings, mode: 'rosella' };
     global.AudioContext = undefined;
     assert.deepEqual(detectModes('ec-3'), ['mse']);
   } finally {
@@ -90,6 +98,20 @@ test('the playback quality setting picks the tier, falls back down, and gates Do
   assert.equal(pick('high', 'always'), 'audio-atmos-2768');
   assert.equal(pick('efficient', 'always'), 'audio-HE-stereo-64');
   assert.equal(pick('hires', 'auto'), 'audio-alac-stereo-192000-24');
+  useJocSettings({ get: () => ({ mode: 'apple', gain: 0, dataset: 'D2', applePreset: 'General' }), set: () => {} });
+  try {
+    assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');
+    assert.equal(pick('hires', 'off'), 'audio-alac-stereo-192000-24');
+  } finally {
+    useJocSettings(null);
+  }
+  useJocSettings({ get: () => ({ mode: 'rosella', gain: 0, dataset: 'D2', rosellaProfile: 'mid' }), set: () => {} });
+  try {
+    assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');
+    assert.equal(pick('hires', 'off'), 'audio-alac-stereo-192000-24');
+  } finally {
+    useJocSettings(null);
+  }
   useJocSettings({ get: () => ({ mode: 'binaural', gain: 0, dataset: 'D2' }), set: () => {} });
   try {
     assert.equal(pick('hires', 'auto'), 'audio-atmos-2768');

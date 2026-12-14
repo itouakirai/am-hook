@@ -7,13 +7,16 @@
 //! samples, so any change to the DSP shows up here first.
 
 use joc_core::binaural::{Controls, Scene};
+use joc_core::rosella_filterbank::LATENCY_SAMPLES as ROSELLA_LATENCY;
 use joc_core::sofa_binaural::head_rotation;
-use joc_core::stream::{Mode, Stream, StreamConfig};
+use joc_core::stream::{BinauralProfile, Mode, Stream, StreamConfig};
 use joc_core::FRAME_SAMPLES;
 use sha2::{Digest, Sha256};
 
 const EAC3: &[u8] = include_bytes!("fixtures/joc_fixture.eac3");
 const D2: &[u8] = include_bytes!("../../../web/joc/hrtf/D2.jochrtf");
+const BUILTIN_ROSELLA: &[u8] =
+    include_bytes!("../../../web/joc/rosella/builtin.personalized_headphone");
 const CHANNELS: usize = 6;
 const TONES_HZ: [f64; 6] = [440.0, 554.0, 659.0, 880.0, 110.0, 55.0];
 const AMPLITUDE: f64 = 0.08;
@@ -263,6 +266,90 @@ fn every_shipped_field_renders() {
             assert!(count > 0, "{name}: no output");
             assert!(peak(&buffer[..count * 2]) > 0.0, "{name}: silent");
         }
+    });
+}
+
+#[test]
+fn rosella_renders_fixture_profiles_flush_and_controls() {
+    on_big_stack(|| {
+        let mid = render(Mode::Rosella, Some(BUILTIN_ROSELLA), true, false);
+        assert_eq!(mid.len(), (24 * FRAME_SAMPLES - ROSELLA_LATENCY) * 2);
+        let mid_peak = peak(&mid);
+        assert!(mid_peak > 0.05 && mid_peak < 1.5, "rosella mid peak={mid_peak}");
+
+        // Flush completes programme latency and appends decaying room tail.
+        let finished = render(Mode::Rosella, Some(BUILTIN_ROSELLA), true, true);
+        assert!(finished.len() >= 24 * FRAME_SAMPLES * 2);
+        assert_eq!(&finished[..mid.len()], &mid[..]);
+        peak(&finished);
+
+        // Near / Mid / Far produce distinct outputs.
+        let mut digests = Vec::new();
+        for profile in [BinauralProfile::Near, BinauralProfile::Mid, BinauralProfile::Far] {
+            let frames = frames();
+            let bed = bed(frames.len());
+            let config = StreamConfig {
+                mode: Mode::Rosella,
+                binaural_profile: profile,
+                hrtf: Some(BUILTIN_ROSELLA.to_vec()),
+                ..StreamConfig::default()
+            };
+            let mut stream = Stream::new(config).expect("open rosella");
+            let mut out = Vec::new();
+            let mut buffer = vec![0.0f32; 4096 * 2];
+            for (index, frame) in frames.iter().enumerate() {
+                stream.push_eac3(frame).expect("push_eac3");
+                stream
+                    .push_pcm(&bed[index * FRAME_SAMPLES * CHANNELS..(index + 1) * FRAME_SAMPLES * CHANNELS], CHANNELS)
+                    .expect("push_pcm");
+                stream.flush_pending().expect("flush_pending");
+                loop {
+                    let count = stream.pull(&mut buffer, 4096).expect("pull");
+                    if count == 0 { break; }
+                    out.extend_from_slice(&buffer[..count * 2]);
+                }
+            }
+            assert!(peak(&out) > 0.05);
+            let scene = stream.take_scene().expect("rosella scene");
+            assert!(scene.levels.iter().any(|&v| v > 1e-3));
+            digests.push(digest(&out));
+        }
+        assert_ne!(digests[0], digests[1]);
+        assert_ne!(digests[1], digests[2]);
+
+        // Controls (head rotation + walk clamping) affect output.
+        let config = StreamConfig {
+            mode: Mode::Rosella,
+            hrtf: Some(BUILTIN_ROSELLA.to_vec()),
+            ..StreamConfig::default()
+        };
+        let mut stream = Stream::new(config).expect("open rosella");
+        stream.set_controls(&Controls {
+            head: head_rotation(1.4, 0.2, -0.1),
+            walk: [100.0, -100.0, f64::NAN],
+            focus: 0.7,
+            height: 1.5,
+            ..Controls::default()
+        });
+        assert_eq!(stream.controls().unwrap().walk, [8.5, -8.5, 0.0]);
+        let frames = frames();
+        let bed = bed(frames.len());
+        let mut turned = Vec::new();
+        let mut buffer = vec![0.0f32; 4096 * 2];
+        for (index, frame) in frames.iter().enumerate() {
+            stream.push_eac3(frame).expect("push_eac3");
+            stream
+                .push_pcm(&bed[index * FRAME_SAMPLES * CHANNELS..(index + 1) * FRAME_SAMPLES * CHANNELS], CHANNELS)
+                .expect("push_pcm");
+            stream.flush_pending().expect("flush_pending");
+            loop {
+                let count = stream.pull(&mut buffer, 4096).expect("pull");
+                if count == 0 { break; }
+                turned.extend_from_slice(&buffer[..count * 2]);
+            }
+        }
+        assert_ne!(digest(&turned), digests[1]);
+        assert!(peak(&turned) > 0.01 && peak(&turned) < 2.0);
     });
 }
 
