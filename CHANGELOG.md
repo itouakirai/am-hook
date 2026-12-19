@@ -1,5 +1,20 @@
 # 更新日志
 
+## v0.7.8 (2026-12-20)
+
+### 新功能
+- ✨ 播放队列升级：新增「插播（Play Next）」与「最后播放（Play Last）」操作（覆盖歌曲、专辑、歌单、资料库歌单与队列行菜单），引入对齐 MusicKit v3 语义的 `PlaybackQueue`（保留尾部自动推荐曲目、切开关随机播放时保持有序同步、支持历史与待播视图）；重构「待播清单」界面为桌面右侧毛玻璃抽屉、移动端底部抽屉与全屏歌词内嵌队列，支持「待播 / 历史」切换、正在播放卡片、拖拽与键盘排序及 AutoMix 图标
+- ✨ 电台与直播能力增强：通过检查媒体播放列表 `#EXT-X-ENDLIST` 识别标注为 `isLive` 的点播回放并支持下载为 MP4/M4A；支持未加密 ADTS / MPEG-TS 音频直播电台（ID3 剥离 + TS 解封装经 MSE `audio/aac` 播放）；新增 HLS WebVTT 字幕支持（电台与 MV，含 `X-TIMESTAMP-MAP` 时间轴对齐、提示去重、直播/点播 `<track>` 播放及 `.vtt` 下载）；补齐灾备 CDN 变体去重、跨轨密钥缓存共享、直播不连续段切换、`/nogeo/` 提示、精确放行 `/v1/hls/anonymous/streaming-key-delivery`（Rust 与 serverless）及首页粘贴电台链接识别
+
+### 变更
+- ⚡ E-AC-3、JOC QMF、Dolby Rosella 与 Apple 空间音频 WASM 全面 SIMD128 加速：启用 `opt-level=3` 与 `wasm32 +simd128`（`wasm-opt --enable-simd`），重写 Apple 空间音频 DSP（SoA SIMD128 FFT、零额外延迟分区静态卷积、CSR 球面三角网格、128 样本块管线、惰性 BRIR 缓存与增量淡入淡出、保持 8 样本子块精度的分块动态延迟及 SIMD128 动态处理），为 JOC QMF 与 Rosella 滤波器组加入逐位一致的 SIMD128 路径，并在解码 Worker / 3D 场景加入自适应延迟恢复与 DOM 更新节流
+- ⚡ 首屏按需懒加载：首页冷加载由 42 个 HTML/CSS/JS/MJS 文件降至 20 个（解码体积约 1.46 MB → 942 KB），将歌词面板、`amll.css`、下载管理器与样式、封面右键菜单及底部选择器（`pickers.mjs`）改为首次使用时按需加载，同时保持封面右键 / 长按拦截同步生效
+- 🎨 统一弹窗、底部抽屉与选择器视觉与交互：新增共享 `dialog-shell.mjs` 与统一明暗 `--ov-*` 遮罩样式，将地区 / 曲库语言 / wrapper-lite 选择器重构为桌面 Liquid Glass 浮层与可拖拽移动端底部抽屉（支持分组卡片、搜索栏、本地模式双栏网格与键盘导航），同步统一批量下载、ALAC 检测、专辑区域检测、下载中心、资料库弹窗与头部跟踪对话框（保持零自动请求与单并发边界）
+- ⚙️ 默认设置调整：设置中心「修复 ALAC 的 END 标记」改为默认关闭（下载默认保留与 Apple 逐字节一致的原文件，浏览器播放仍默认修复）；底部 `wrapper-lite` 选择本地模式时的「每秒请求数上限」与「同时请求数上限」默认值由 `24` 调整为 `5`
+
+### 修复
+- 🐛 请求 Web App Manifest 时附加 `crossorigin="use-credentials"`，修复部署在 Cloudflare Managed Challenge、Cloudflare Access 或 HTTP Basic Auth 后时因不带同源 Cookie 导致 manifest 返回 403/401 的问题
+
 ## v0.7.7 (2026-12-15)
 
 ### 变更

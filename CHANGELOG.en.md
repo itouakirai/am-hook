@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## v0.7.8 (2026-12-20)
+
+### New
+- ✨ Upgraded playback queue with **Play Next** and **Play Last** across song, album, playlist, library playlist and queue row menus, backed by a new `PlaybackQueue` matching MusicKit v3 semantics (auto-track tail preservation, ordered sync across shuffle toggles, history/upcoming views); redesigned Playing Next as a desktop right-side glass drawer, mobile bottom sheet and full-screen lyrics slot with Playing Next / History tabs, Now Playing card, drag-and-drop and keyboard reordering, and an AutoMix icon
+- ✨ Enhanced live radio and subtitles: detect VOD replays flagged `isLive` by peeking `#EXT-X-ENDLIST` and enable MP4/M4A download; play unencrypted ADTS / MPEG-TS live radio via MSE `audio/aac` with ID3 stripping and TS demuxing; add HLS WebVTT subtitle support for stations and MVs (`X-TIMESTAMP-MAP` rebasing, cue deduplication, live/VOD `<track>` playback and `.vtt` download); deduplicate failover CDN variants, share license key caches across tracks, handle live discontinuities, warn on `/nogeo/` streams, allowlist `/v1/hls/anonymous/streaming-key-delivery` (Rust and serverless), and recognize pasted station/radio URLs on Home
+
+### Changed
+- ⚡ SIMD128 WASM acceleration across E-AC-3, JOC QMF, Dolby Rosella and Apple Spatial Audio: enabled `opt-level=3` and `wasm32 +simd128` (`wasm-opt --enable-simd`), overhauled Apple Spatial Audio DSP (SoA SIMD128 FFT, zero-extra-latency partitioned static convolver, CSR spherical triangle grid, 128-sample block pipeline with lazy BRIR cache and delta crossfade, chunked dynamic delays preserving 8-sample subblock timing, and SIMD128 dynamics), added bit-exact SIMD128 paths for JOC QMF and Rosella filterbanks, and added adaptive latency recovery and throttled status updates in the JOC worker and 3D scene
+- ⚡ Lazy-loaded lyrics, downloads, artwork menu and pickers on demand, cutting cold `/` load from 42 to 20 HTML/CSS/JS/MJS files (~1.46 MB → 942 KB decoded) while keeping synchronous cover hit-testing so context-menu / long-press interception works immediately
+- 🎨 Unified pickers, modal dialogs and download sheets onto a shared `dialog-shell.mjs` helper and `--ov-*` light/dark overlay tokens: refactored the storefront / catalog-language / wrapper-lite picker into a Liquid Glass desktop popover and draggable mobile bottom sheet (grouped cards, search filter, 2-column local wrapper grid, keyboard navigation), and unified batch-download, ALAC check, region check, download center, library and head-tracker dialogs while preserving zero auto-requests and single-concurrency boundaries
+- ⚙️ Default settings updated: "Repair ALAC END tags" in Settings → Downloads is now off by default (downloads keep files byte-for-byte as Apple serves them while browser playback still repairs by default); local `wrapper-lite` default max requests/s and max concurrent requests are lowered from `24` to `5`
+
+### Fixes
+- 🐛 Send credentials (`crossorigin="use-credentials"`) when fetching `<link rel="manifest">`, fixing 403/401 manifest failures behind Cloudflare Managed Challenge, Cloudflare Access or HTTP Basic Auth
+
 ## v0.7.7 (2026-12-15)
 
 ### Changed

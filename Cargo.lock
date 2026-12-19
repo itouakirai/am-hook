@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "am-hook"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "am-mp4",
  "axum",
