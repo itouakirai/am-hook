@@ -126,6 +126,7 @@
           <span class="badge mv-kind-pill" id="kind-badge"></span>
         </div>
         <div id="error" class="alert error" role="alert" hidden></div>
+        <div id="warning" class="alert info" role="status" hidden></div>
         <div class="station-token" id="token-box" hidden>
           <div class="station-token-body">
             <svg class="station-token-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -150,6 +151,23 @@
             </button>
             <div class="mv-options" id="audios" hidden></div>
           </fieldset>
+          <div class="mv-sub-group" id="subtitle-group" hidden>
+            <fieldset id="subtitle-tracks" class="mv-select" disabled>
+              <legend><span data-i18n="mv.subtitles"></span><span class="mv-count" id="subtitle-count">—</span></legend>
+              <button id="subtitle-trigger" class="mv-trigger" type="button" aria-expanded="false" aria-controls="subtitles">
+                <span class="mv-trigger-value" id="subtitle-value"></span>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="mv-options" id="subtitles" hidden></div>
+            </fieldset>
+            <div class="mv-sub-actions">
+              <button id="download-subtitle" class="mv-btn mv-btn-secondary mv-sub-btn" type="button" disabled>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+                <span data-i18n="mv.downloadVtt"></span>
+              </button>
+              <a id="save-subtitle" class="mv-pill-btn mv-pill-accent" hidden data-i18n="mv.saveVtt"></a>
+            </div>
+          </div>
         </div>
         <div class="mv-dock">
           <div class="mv-actions">

@@ -50,8 +50,11 @@ export function parseAppleLink(raw) {
   // 艺人链接打开艺人页（slug 可省略）
   const artistPage = url.pathname.match(/^\/[a-z]{2}\/artist\/(?:([^/]+)\/)?(\d+)\/?$/i);
   if (artistPage) return `https://music.apple.com/${cc}/artist/${artistPage[1] || '_'}/${artistPage[2]}`;
-  // 编辑页：新发现、room、multi-room、grouping 与 curator（见 browse.mjs）
+  // 编辑页：新发现、广播、电台、room、multi-room、grouping 与 curator（见 browse.mjs、station.mjs）
   if (/^\/[a-z]{2}\/new\/?$/i.test(url.pathname)) return `https://music.apple.com/${cc}/new`;
+  if (/^\/[a-z]{2}\/radio\/?$/i.test(url.pathname)) return `https://music.apple.com/${cc}/radio`;
+  const station = url.pathname.match(/^\/[a-z]{2}\/station\/(?:([^/]+)\/)?(ra\.[\w.-]+)\/?$/i);
+  if (station) return `https://music.apple.com/${cc}/station/${station[1] || '_'}/${station[2]}`;
   // 为你推荐（官网 /{cc}/home；旧地址 listen-now、for-you 等与官网一样也认）
   if (/^\/(?:[a-z]{2}\/)?(?:home|listen-?now|for[-_]?you)\/?$/i.test(url.pathname)) return `https://music.apple.com/${cc}/home`;
   // 排行榜与各榜单的「查看全部」（?genreId= 为类型）

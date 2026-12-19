@@ -359,6 +359,7 @@ const LICENSE_PATHS = [
   '/WebObjects/MZPlay.woa/web/radio/versions/1/license',
   '/v1/radio/streaming-key-delivery',
   '/v1/hls/streaming-key-delivery',
+  '/v1/hls/anonymous/streaming-key-delivery',
   '/WebObjects/MZPlay.woa/wa/fpsRequest',
   '/WebObjects/MZPlayLocal.woa/wa/fpsRequest',
   '/WebObjects/MZPlay.woa/podcast/hls/license/streaming/start',
@@ -368,7 +369,7 @@ const LICENSE_PATHS = [
 export function validLicenseUrl(raw) {
   let url = null;
   try { url = new URL(raw); } catch {}
-  return !!url && isAppleHttps(url) && LICENSE_PATHS.some((path) => url.pathname.endsWith(path));
+  return !!url && isAppleHttps(url) && LICENSE_PATHS.includes(url.pathname);
 }
 
 /**

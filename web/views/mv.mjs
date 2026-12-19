@@ -2,7 +2,8 @@
 // 艺人上传的视频（官网 post 页 /https://music.apple.com/{cc}/post/{id}，amp-api 的 uploaded-videos）共用本页：
 // 与官网相同，assetTokens 中的各个未加密 MP4 由 <video> 直接播放，下载时原样保存，没有音频轨道可选
 import { parseMaster, recommendedAudio } from '/assets/mv/hls.mjs';
-import { fetchMaster, Playback, DirectPlayback, downloadMV, downloadDirect, mime, collectGarbage } from '/assets/mv/engine.mjs';
+import { fetchMaster, Playback, DirectPlayback, downloadMV, downloadDirect, mime, collectGarbage, probeMvBasePts } from '/assets/mv/engine.mjs';
+import { downloadWebVttSubtitle } from '/assets/mv/webvtt.mjs';
 import { mvTags } from '/assets/download/downloads.mjs';
 import { createActions, targetOf, pagePath, albumPathOf, ICON as ACTION_ICON } from './actions.mjs';
 import { artUrl } from '../amp.mjs';
@@ -38,12 +39,22 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
   const postMatch = url.pathname.match(/^\/https:\/\/music\.apple\.com\/([a-z]{2})\/post\/(?:[^/]+\/)?(\d+)\/?$/);
   const post = !!postMatch;
   const [, country = 'us', id] = postMatch || url.pathname.match(/^\/https:\/\/music\.apple\.com\/([a-z]{2})\/music-video\/[^/]+\/(\d+)\/?$/) || [];
-  let master, selectedVideo, selectedAudio, playback, downloadController, result, resultUrl, resource;
-  let statusKey = 'mv.loading', statusVars, title = `MV ${id || ''}`, artist = '', busy = false;
+  let master, selectedVideo, selectedAudio, selectedSubtitle = null, playback, downloadController, subtitleController = null, result, resultUrl, subtitleResultUrl = null, resource;
+  let statusKey = 'mv.loading', statusVars, title = `MV ${id || ''}`, artist = '', busy = false, subtitleBusy = false;
 
   // 状态指示：载入 / 忙碌为蓝色旋转环，就绪为中性灰点，播放 / 完成为绿色，失败为红色
   const STATES = { 'mv.loading': 'loading', 'mv.license': 'busy', 'mv.buffering': 'busy', 'mv.downloading': 'busy', 'mv.defrag': 'busy',
+    'mv.downloadingVtt': 'busy', 'mv.completeVtt': 'ok',
     'mv.ready': 'idle', 'mv.playing': 'ok', 'mv.pressPlay': 'ok', 'mv.complete': 'ok', 'mv.failed': 'error' };
+  const subtitlesFor = (video, list) => {
+    if (!list || !list.length) return [];
+    if (video && video.SUBTITLES) {
+      const matched = list.filter(s => s['GROUP-ID'] === video.SUBTITLES);
+      if (matched.length) return matched;
+    }
+    return list;
+  };
+  const defaultSubtitle = (list) => list.find(s => s.DEFAULT === 'YES') || list.find(s => s.FORCED !== 'YES') || list[0] || null;
   function status(key, vars) {
     statusKey = key; statusVars = vars; $('status').textContent = t(key, vars);
     $('feedback').dataset.state = STATES[key] || 'idle';
@@ -55,8 +66,11 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
     $('screen-play').disabled = !master || busy; $('screen-play').hidden = !!playback;
     $('screen').classList.toggle('is-playing', !!playback);
     $('video-tracks').disabled = busy; $('audio-tracks').disabled = busy;
+    const subs = master && !post ? subtitlesFor(selectedVideo, master.subtitles) : [];
+    $('subtitle-tracks').disabled = subtitleBusy || subs.length < 2;
+    $('download-subtitle').disabled = subtitleBusy || !selectedSubtitle || post;
     if (busy) setOpen(null, false);
-    $('cancel').hidden = !busy;
+    $('cancel').hidden = !busy && !subtitleBusy;
   }
   function stopPlayback() {
     playback?.stop(); playback = null;
@@ -118,18 +132,27 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
     const name = track.NAME || track.LANGUAGE || 'Audio', kbps = track['GROUP-ID']?.match(/-(\d+)$/)?.[1];
     return kbps && master.audios.filter(a => (a.NAME || a.LANGUAGE || 'Audio') === name).length > 1 ? `${name} · ${kbps} kbps` : name;
   }
+  function isSdh(track) {
+    return /describes-music-and-sound|transcribes-spoken-dialog/.test(track.CHARACTERISTICS || '');
+  }
   // 一条轨道的展示内容：左侧规格标签 + 标题/参数/徽标；下拉触发按钮与选项共用
-  function describe(track, video) {
+  function describe(track, mode) {
     const tag = document.createElement('span'); tag.className = 'mv-tag';
     const text = document.createElement('span'), heading = document.createElement('strong'), detail = document.createElement('small');
     text.className = 'mv-option-body';
-    if (track.direct) {
+    if (mode === 'subtitle') {
+      tag.textContent = (track.LANGUAGE || 'VTT').toUpperCase().slice(0, 6);
+      heading.textContent = track.NAME || track.LANGUAGE || t('mv.subtitles');
+      detail.textContent = ['WebVTT', track.LANGUAGE || ''].filter(Boolean).join(' · ');
+      if (track.FORCED === 'YES') text.append(badge(t('mv.vttForced'), 'warn'));
+      if (isSdh(track)) text.append(badge(t('mv.vttSdh')));
+    } else if (track.direct) {
       // post 的 MP4：分辨率取自资源键名（1080pHdVideo）与文件名（.1920w. / .640x480.），码率与大小在 HEAD 请求后补上
       tag.textContent = track.height ? `${track.height}p` : 'SD';
       const size = track.width && track.height ? `${track.width}×${track.height}` : track.key;
       heading.textContent = track.bytes && track.seconds ? `${size} · ${(track.bytes * 8 / track.seconds / 1e6).toFixed(2)} Mbps` : size;
       detail.textContent = [track.codec, 'AAC', track.bytes ? `${Math.round(track.bytes / 1048576)} MB` : '', track.key].filter(Boolean).join(' · ');
-    } else if (video) {
+    } else if (mode === true || mode === 'video') {
       tag.textContent = videoTag(track);
       heading.textContent = `${track.RESOLUTION.replace('x', '×')} · ${(Number(track.BANDWIDTH) / 1e6).toFixed(2)} Mbps`;
       const supported = globalThis.MediaSource?.isTypeSupported(mime(track, true));
@@ -145,28 +168,41 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
     }
     text.prepend(heading, detail); return [tag, text];
   }
-  function option(track, video) {
-    const kind = video ? 'video' : 'audio';
+  function option(track, mode) {
+    const kind = mode === true ? 'video' : mode === false ? 'audio' : mode;
     const label = document.createElement('label'); label.className = 'mv-option';
     const input = document.createElement('input'); input.type = 'radio'; input.name = kind;
-    input.checked = track === (video ? selectedVideo : selectedAudio);
+    input.checked = track === (kind === 'video' ? selectedVideo : kind === 'audio' ? selectedAudio : selectedSubtitle);
     // 鼠标/触摸点选后收起；方向键切换（detail 为 0）保持展开，便于连续浏览
     label.addEventListener('click', e => { if (e.detail > 0) setOpen(kind, false); });
     input.addEventListener('change', () => {
+      if (kind === 'subtitle') {
+        selectedSubtitle = track;
+        if (subtitleResultUrl) { URL.revokeObjectURL(subtitleResultUrl); subtitleResultUrl = null; }
+        $('save-subtitle').hidden = true;
+        playback?.selectSubtitle(selectedSubtitle);
+        renderTracks();
+        if ($(`${kind}s`).hidden) $(`${kind}-trigger`).focus();
+        else $(`${kind}s`).querySelector('input:checked')?.focus();
+        return;
+      }
       stopPlayback();
       if (post) selectedVideo = track;
-      else if (video) { selectedVideo = track; selectedAudio = recommendedAudio(track, master.audios); }
-      else selectedAudio = track;
+      else if (kind === 'video') {
+        selectedVideo = track; selectedAudio = recommendedAudio(track, master.audios);
+        const subs = subtitlesFor(track, master.subtitles);
+        if (!subs.includes(selectedSubtitle)) selectedSubtitle = defaultSubtitle(subs);
+      } else selectedAudio = track;
       renderTracks();
       if ($(`${kind}s`).hidden) $(`${kind}-trigger`).focus();
       else $(`${kind}s`).querySelector('input:checked')?.focus();
       status('mv.ready');
     });
-    label.append(...describe(track, video), input); return label;
+    label.append(...describe(track, kind), input); return label;
   }
-  // 两个轨道下拉：同一时间只展开一个
+  // 三个轨道下拉：同一时间只展开一个
   function setOpen(kind, open) {
-    for (const k of ['video', 'audio']) {
+    for (const k of ['video', 'audio', 'subtitle']) {
       const on = k === kind && open;
       $(`${k}-trigger`).setAttribute('aria-expanded', String(on)); $(`${k}s`).hidden = !on;
     }
@@ -176,7 +212,7 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
       list.scrollIntoView({ block: 'nearest' }); checked?.closest('.mv-option')?.scrollIntoView({ block: 'nearest' });
     }
   }
-  for (const kind of ['video', 'audio']) {
+  for (const kind of ['video', 'audio', 'subtitle']) {
     $(`${kind}-trigger`).addEventListener('click', () => setOpen(kind, $(`${kind}s`).hidden));
     $(`${kind}s`).addEventListener('keydown', e => {
       if (e.key !== 'Escape' && e.key !== 'Enter') return;
@@ -187,18 +223,26 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
   document.addEventListener('keydown', e => { if (e.key === 'Escape') setOpen(null, false); }, { signal });
   function renderTracks() {
     if (!master) return;
-    $('videos').replaceChildren(...master.videos.map(v => option(v, true)));
-    $('video-value').replaceChildren(...describe(selectedVideo, true));
+    $('videos').replaceChildren(...master.videos.map(v => option(v, 'video')));
+    $('video-value').replaceChildren(...describe(selectedVideo, 'video'));
     $('video-count').textContent = master.videos.length;
     if (post) {
       const v = selectedVideo;
       $('selection').textContent = [v.width && v.height ? `${v.width}×${v.height}` : v.key, v.codec, 'AAC'].filter(Boolean).join(' · ');
       return;
     }
-    $('audios').replaceChildren(...master.audios.map(a => option(a, false)));
-    $('audio-value').replaceChildren(...describe(selectedAudio, false));
+    $('audios').replaceChildren(...master.audios.map(a => option(a, 'audio')));
+    $('audio-value').replaceChildren(...describe(selectedAudio, 'audio'));
     $('audio-count').textContent = master.audios.length;
+    const subs = subtitlesFor(selectedVideo, master.subtitles);
+    $('subtitle-group').hidden = !subs.length;
+    if (subs.length) {
+      $('subtitles').replaceChildren(...subs.map(s => option(s, 'subtitle')));
+      $('subtitle-count').textContent = subs.length;
+      if (selectedSubtitle) $('subtitle-value').replaceChildren(...describe(selectedSubtitle, 'subtitle'));
+    }
     $('selection').textContent = [selectedVideo.RESOLUTION, videoRange(selectedVideo) || 'SDR', audioName(selectedAudio) || selectedAudio.codec].filter(Boolean).join(' · ');
+    controls();
   }
   /** 艺人资源 → 本站艺人页链接 */
   function artistLink(resource, label = resource.attributes.name) {
@@ -347,9 +391,9 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
       return;
     }
     stopPlayback(); $('error').hidden = true; busy = true; controls(); status('mv.license');
-    const session = new Playback($('video'), key => { if (!downloadController) status(`mv.${key}`); }, error);
+    const session = new Playback($('video'), key => { if (!downloadController && !subtitleController) status(`mv.${key}`); }, error);
     playback = session;
-    try { await session.start(id, selectedVideo, selectedAudio, master.captions); }
+    try { await session.start(id, selectedVideo, selectedAudio, master.captions, subtitlesFor(selectedVideo, master.subtitles), selectedSubtitle); }
     catch (e) { session.stop(); if (playback === session) playback = null; if (e.name !== 'AbortError') error(e); }
     finally { busy = false; controls(); }
   };
@@ -374,13 +418,45 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
     } catch (e) { if (e.name === 'AbortError') status('mv.cancelled'); else error(e); }
     finally { downloadController = null; busy = false; $('progress').hidden = true; controls(); }
   };
+  $('download-subtitle').onclick = async () => {
+    if (!selectedSubtitle || subtitleBusy) return;
+    $('error').hidden = true; subtitleBusy = true; controls();
+    subtitleController = new AbortController();
+    if (subtitleResultUrl) { URL.revokeObjectURL(subtitleResultUrl); subtitleResultUrl = null; }
+    $('save-subtitle').hidden = true;
+    $('progress').value = 0; $('progress').hidden = false;
+    status('mv.downloadingVtt', { percent: 0 });
+    try {
+      const basePts = await probeMvBasePts(selectedVideo, { signal: subtitleController.signal }).catch(e => {
+        if (e.name === 'AbortError') throw e;
+        return null;
+      });
+      const downloaded = await downloadWebVttSubtitle(selectedSubtitle, {
+        mediaBasePts90k: basePts, signal: subtitleController.signal,
+        onProgress: value => { $('progress').value = value; status('mv.downloadingVtt', { percent: Math.round(value * 100) }); },
+      });
+      const subs = subtitlesFor(selectedVideo, master.subtitles);
+      const langSuffix = subs.length > 1 && selectedSubtitle.LANGUAGE ? `.${selectedSubtitle.LANGUAGE}` : '';
+      subtitleResultUrl = URL.createObjectURL(new Blob([downloaded.text], { type: 'text/vtt;charset=utf-8' }));
+      $('save-subtitle').href = subtitleResultUrl;
+      $('save-subtitle').download = `${title} (${id})${langSuffix}.vtt`.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+      $('save-subtitle').hidden = false; $('save-subtitle').click();
+      status('mv.completeVtt', { n: downloaded.cues });
+    } catch (e) { if (e.name === 'AbortError') status('mv.cancelled'); else error(e); }
+    finally { subtitleController = null; subtitleBusy = false; if (!downloadController) $('progress').hidden = true; controls(); }
+  };
   // MV 与常驻播放条上的音乐同时只播放一个
   $('video').addEventListener('play', () => music.pause());
   music.onChange((current, playing) => { if (playing) $('video').pause(); });
   $('screen-play').onclick = () => $('play').click();
-  $('cancel').onclick = () => { downloadController?.abort(); stopPlayback(); status('mv.cancelled'); };
+  $('cancel').onclick = () => { downloadController?.abort(); subtitleController?.abort(); stopPlayback(); status('mv.cancelled'); };
   // 离开页面或关闭标签页：停止播放、取消下载并清理临时文件
-  function cleanup() { downloadController?.abort(); stopPlayback(); if (resultUrl) URL.revokeObjectURL(resultUrl); result?.dispose(); result = null; resultUrl = null; }
+  function cleanup() {
+    downloadController?.abort(); subtitleController?.abort(); stopPlayback();
+    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    if (subtitleResultUrl) URL.revokeObjectURL(subtitleResultUrl);
+    result?.dispose(); result = null; resultUrl = null; subtitleResultUrl = null;
+  }
   signal.addEventListener('abort', cleanup, { once: true });
   addEventListener('pagehide', cleanup, { signal });
   // 切换语言：标题等由 amp-api 按语言返回，重新获取
@@ -423,6 +499,7 @@ export function mount({ root, url, signal, player: music, navigate, toast, onLan
     void metadata();
     const { masterUrl, masterBody } = await fetchMaster(id, signal);
     master = parseMaster(masterBody, masterUrl); selectedVideo = master.videos[0]; selectedAudio = recommendedAudio(selectedVideo, master.audios);
+    selectedSubtitle = defaultSubtitle(subtitlesFor(selectedVideo, master.subtitles));
     renderTracks(); controls(); status('mv.ready');
   }
   load().catch(e => {

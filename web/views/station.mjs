@@ -41,9 +41,18 @@ function plainText(html) {
 }
 
 /** 电台的种类文字（眉题与徽标） */
-function kindLabel(station, kind) {
-  if (kind.kind === 'tracks') return t((station.attributes || {}).kind === 'user' ? 'station.kind.personal' : 'station.kind.tracks');
-  if (kind.kind === 'live') return t(kind.video ? 'station.kind.liveVideo' : 'station.kind.live');
+function kindLabel(station, kind, isVodReplay = false) {
+  const aKind = String((station.attributes || {}).kind || '').toLowerCase();
+  if (kind.kind === 'tracks') {
+    if (aKind === 'user') return t('station.kind.personal');
+    if (aKind === 'discovery') return t('station.kind.discovery');
+    if (aKind === 'artistseeded') return t('station.kind.artist');
+    return t('station.kind.tracks');
+  }
+  if (kind.kind === 'live') {
+    if (isVodReplay) return t(kind.video ? 'station.kind.liveVideoReplay' : 'station.kind.liveReplay');
+    return t(kind.video ? 'station.kind.liveVideo' : 'station.kind.live');
+  }
   return t(kind.video ? 'station.kind.videoEpisode' : 'station.kind.episode');
 }
 
@@ -341,12 +350,15 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
   const actions = createActions({ signal, player: music, navigate, toast });
   let station = null, kind = null, country = 'us', id = '';
   /** playAssets 的结果与 openRadio 列出的轨道 */
-  let asset = null, radio = null, selectedVideo = null, selectedAudio = null;
-  let playback = null, downloadController = null, result = null, resultUrl = null, busy = false;
+  let asset = null, radio = null, selectedVideo = null, selectedAudio = null, selectedSubtitle = null;
+  let playback = null, downloadController = null, subtitleController = null, result = null, resultUrl = null, subtitleResultUrl = null;
+  let busy = false, subtitleBusy = false, cachedBasePts = null;
   let statusKey = 'station.loadingStream', statusVars;
-  let engine = null;
-  const loadEngine = () => (engine ||= import('/assets/mv/radio.mjs'));
+  let engine = null, enginePromise = null, webvttPromise = null;
+  const loadEngine = () => (enginePromise ||= import('/assets/mv/radio.mjs').then((m) => (engine = m)));
+  const loadWebVtt = () => (webvttPromise ||= import('/assets/mv/webvtt.mjs'));
   const STATES = { 'station.loadingStream': 'loading', 'mv.license': 'busy', 'mv.buffering': 'busy', 'mv.downloading': 'busy', 'mv.defrag': 'busy',
+    'mv.downloadingVtt': 'busy', 'mv.completeVtt': 'ok',
     'mv.ready': 'idle', 'station.ready': 'idle', 'mv.playing': 'ok', 'station.onAir': 'ok', 'mv.pressPlay': 'ok', 'mv.complete': 'ok',
     'station.completeM4a': 'ok', 'mv.failed': 'error',
     'station.tokenNeeded': 'error' };
@@ -370,20 +382,27 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     $('feedback').dataset.state = STATES[key] || 'idle';
   }
   function error(e) { $('error').textContent = e.message; $('error').hidden = false; $('feedback').dataset.state = 'error'; }
-  const live = () => !!kind && kind.kind === 'live';
-  /** 只有点播（广播单集）能下载 */
-  const downloadable = () => !!radio && !live();
+  const live = () => (radio && typeof radio.ended === 'boolean' ? !radio.ended : !!kind && kind.kind === 'live');
+  const isVideoMedia = () => !!((kind && kind.video) || (radio && radio.videos && radio.videos.length));
+  /** 只有 fMP4 点播（广播单集或直播回放）能下载 */
+  const downloadable = () => !!radio && !live() && radio.format === 'fmp4';
+  const subsForCurrentVideo = () => (radio && engine ? engine.radioSubtitlesFor(selectedVideo, radio.subtitles) : []);
+  const defaultSubtitleFor = (subs) => subs.find((s) => s.DEFAULT === 'YES') || subs.find((s) => s.FORCED !== 'YES') || subs[0] || null;
   function controls() {
     const ready = !!radio && !busy;
+    const hideDownload = live() || (!!radio && radio.format !== 'fmp4');
     $('play').disabled = !ready;
     $('download').disabled = !ready || !downloadable();
-    $('download').hidden = live();
+    $('download').hidden = hideDownload;
     $('screen-play').disabled = !ready; $('screen-play').hidden = !!playback;
     $('screen').classList.toggle('is-playing', !!playback);
     $('deck').classList.toggle('is-playing', !!playback);
-    $('video-tracks').disabled = busy || !radio || radio.videos.length < 2; $('audio-tracks').disabled = busy || !radio || radio.audios.length < 2;
+    $('video-tracks').disabled = busy || !radio || radio.videos.length < 2;
+    $('audio-tracks').disabled = busy || !radio || radio.audios.length < 2;
+    $('subtitle-tracks').disabled = subtitleBusy || !radio || subsForCurrentVideo().length < 2;
+    $('download-subtitle').disabled = subtitleBusy || !radio || !selectedSubtitle;
     if (busy) setOpen(null, false);
-    $('cancel').hidden = !busy;
+    $('cancel').hidden = !busy && !subtitleBusy;
   }
   function stopPlayback() {
     playback?.stop(); playback = null;
@@ -398,51 +417,90 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     const height = Number(String(track.RESOLUTION || '').split('x')[1]) || 0;
     return height >= 2160 ? '4K' : height >= 1440 ? '2K' : height ? `${height}p` : 'Video';
   }
+  function videoRange(track) {
+    if (/^dv(h1|he)/.test(track.codecs || '')) return 'Dolby Vision';
+    return { PQ: 'HDR10', HLG: 'HLG' }[track['VIDEO-RANGE']] || '';
+  }
   function audioCodec(codec) {
     const c = String(codec || '').split(',').find((x) => /^(mp4a|ec-3|ac-3|ac-4)/.test(x)) || codec || '';
     return /^mp4a\.40\.(5|29)/.test(c) ? 'HE-AAC' : /^mp4a/.test(c) ? 'AAC' : /^ec-3/.test(c) ? 'E-AC-3' : /^ac-3/.test(c) ? 'AC-3' : c || '—';
   }
-  const kbps = (track) => { const b = Number(track['AVERAGE-BANDWIDTH'] || track.BANDWIDTH || 0); return b ? `${Math.round(b / 1000)} kbps` : ''; };
-  function describe(track, video) {
+  const kbps = (track) => {
+    const k = engine ? engine.bitrateHintOf(track) : Math.round(Number(track['AVERAGE-BANDWIDTH'] || track.BANDWIDTH || 0) / 1000);
+    return k > 0 ? `${k} kbps` : '';
+  };
+  const videoRate = (track) => {
+    const k = Number(track['AVERAGE-BANDWIDTH'] || track.BANDWIDTH || 0) / 1000;
+    if (!k) return '';
+    return k >= 1000 ? `${(k / 1000).toFixed(2)} Mbps` : `${Math.round(k)} kbps`;
+  };
+  function isSdh(track) {
+    return /describes-music-and-sound|transcribes-spoken-dialog/.test(track.CHARACTERISTICS || '');
+  }
+  function describe(track, mode) {
     const tag = el('span', { className: 'mv-tag' });
     const heading = el('strong'), detail = el('small');
-    if (video) {
+    const body = el('span', { className: 'mv-option-body' }, heading, detail);
+    if (mode === 'video') {
       tag.textContent = videoTag(track);
-      heading.textContent = [track.RESOLUTION ? track.RESOLUTION.replace('x', '×') : t('station.stream'), kbps(track)].filter(Boolean).join(' · ');
-      detail.textContent = [track.codecs || '—', track.kind === 'muxed' ? t('station.withAudio') : ''].filter(Boolean).join(' · ');
-    } else {
+      heading.textContent = [track.RESOLUTION ? track.RESOLUTION.replace('x', '×') : t('station.stream'), videoRate(track)].filter(Boolean).join(' · ');
+      const fps = track['FRAME-RATE'] ? `${Math.round(Number(track['FRAME-RATE']) * 100) / 100} fps` : '';
+      detail.textContent = [track.codecs || '—', fps, track.kind === 'muxed' ? t('station.withAudio') : ''].filter(Boolean).join(' · ');
+      const range = videoRange(track);
+      if (range) body.append(el('span', { className: 'badge ok', textContent: range }));
+      const vMime = track.codecs ? `video/mp4; codecs="${track.codecs}"` : '';
+      if (vMime && globalThis.MediaSource && !MediaSource.isTypeSupported(vMime)) {
+        body.append(el('span', { className: 'badge warn', textContent: t('mv.downloadOnly') }));
+      }
+    } else if (mode === 'audio') {
       tag.textContent = audioCodec(track.codecs);
       heading.textContent = [track.NAME || audioCodec(track.codecs), kbps(track)].filter(Boolean).join(' · ');
-      detail.textContent = [track.codecs || '—', track.CHANNELS ? `${track.CHANNELS} ${t('mv.channels')}` : ''].filter(Boolean).join(' · ');
+      detail.textContent = [track.codecs || '—', track.CHANNELS ? `${track.CHANNELS} ${t('mv.channels')}` : '', track['GROUP-ID'] || ''].filter(Boolean).join(' · ');
+    } else {
+      tag.textContent = (track.LANGUAGE || 'VTT').toUpperCase().slice(0, 6);
+      heading.textContent = track.NAME || track.LANGUAGE || t('mv.subtitles');
+      detail.textContent = ['WebVTT', track.LANGUAGE || ''].filter(Boolean).join(' · ');
+      if (track.FORCED === 'YES') body.append(el('span', { className: 'badge warn', textContent: t('mv.vttForced') }));
+      if (isSdh(track)) body.append(el('span', { className: 'badge', textContent: t('mv.vttSdh') }));
     }
-    return [tag, el('span', { className: 'mv-option-body' }, heading, detail)];
+    return [tag, body];
   }
-  function option(track, video) {
-    const name = video ? 'video' : 'audio';
+  function option(track, mode) {
     const label = el('label', { className: 'mv-option' });
-    const input = el('input', { type: 'radio', name, checked: track === (video ? selectedVideo : selectedAudio) });
-    label.addEventListener('click', (e) => { if (e.detail > 0) setOpen(name, false); });
+    const current = mode === 'video' ? selectedVideo : mode === 'audio' ? selectedAudio : selectedSubtitle;
+    const input = el('input', { type: 'radio', name: mode, checked: track === current });
+    label.addEventListener('click', (e) => { if (e.detail > 0) setOpen(mode, false); });
     input.addEventListener('change', async () => {
+      if (mode === 'subtitle') {
+        selectedSubtitle = track;
+        if (subtitleResultUrl) { URL.revokeObjectURL(subtitleResultUrl); subtitleResultUrl = null; }
+        $('save-subtitle').hidden = true;
+        playback?.selectSubtitle(selectedSubtitle);
+        renderTracks();
+        return;
+      }
       stopPlayback();
-      if (video) {
+      if (mode === 'video') {
         selectedVideo = track;
-        const { radioAudioFor } = await loadEngine();
+        const { radioAudioFor, radioSubtitlesFor } = await loadEngine();
         if (track.kind === 'video') selectedAudio = radioAudioFor(track, radio.audios) || selectedAudio;
+        const subs = radioSubtitlesFor(track, radio.subtitles);
+        if (!subs.includes(selectedSubtitle)) selectedSubtitle = defaultSubtitleFor(subs);
       } else selectedAudio = track;
       renderTracks();
       status(live() ? 'station.ready' : 'mv.ready');
     });
-    label.append(...describe(track, video), input);
+    label.append(...describe(track, mode), input);
     return label;
   }
   function setOpen(name, open) {
-    for (const k of ['video', 'audio']) {
+    for (const k of ['video', 'audio', 'subtitle']) {
       const on = k === name && open;
       $(`${k}-trigger`).setAttribute('aria-expanded', String(on)); $(`${k}s`).hidden = !on;
     }
     if (open) $(`${name}s`).querySelector('input:checked')?.focus({ preventScroll: true });
   }
-  for (const name of ['video', 'audio']) {
+  for (const name of ['video', 'audio', 'subtitle']) {
     $(`${name}-trigger`).addEventListener('click', () => setOpen(name, $(`${name}s`).hidden));
     $(`${name}s`).addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' && e.key !== 'Enter') return;
@@ -450,18 +508,25 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     });
   }
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.mv-select')) setOpen(null, false); }, { signal });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(null, false); }, { signal });
 
   function renderTracks() {
     if (!radio) return;
     // 视频电台：视频轨（合在一起的或分离的音轨）；音频电台：只有音轨
     const videos = radio.videos, audios = selectedVideo && selectedVideo.kind === 'muxed' ? [] : radio.audios;
+    const subs = subsForCurrentVideo();
     $('video-tracks').hidden = !videos.length;
     $('audio-tracks').hidden = !audios.length;
-    $('videos').replaceChildren(...videos.map((v) => option(v, true)));
-    $('audios').replaceChildren(...audios.map((a) => option(a, false)));
-    $('video-count').textContent = videos.length; $('audio-count').textContent = audios.length;
-    if (selectedVideo) $('video-value').replaceChildren(...describe(selectedVideo, true));
-    if (selectedAudio && audios.length) $('audio-value').replaceChildren(...describe(selectedAudio, false));
+    $('subtitle-group').hidden = !subs.length;
+    $('videos').replaceChildren(...videos.map((v) => option(v, 'video')));
+    $('audios').replaceChildren(...audios.map((a) => option(a, 'audio')));
+    $('subtitles').replaceChildren(...subs.map((s) => option(s, 'subtitle')));
+    $('video-count').textContent = videos.length;
+    $('audio-count').textContent = audios.length;
+    $('subtitle-count').textContent = subs.length;
+    if (selectedVideo) $('video-value').replaceChildren(...describe(selectedVideo, 'video'));
+    if (selectedAudio && audios.length) $('audio-value').replaceChildren(...describe(selectedAudio, 'audio'));
+    if (selectedSubtitle && subs.length) $('subtitle-value').replaceChildren(...describe(selectedSubtitle, 'subtitle'));
     $('selection').textContent = [selectedVideo && (selectedVideo.RESOLUTION || t('station.stream')), selectedAudio && audios.length && `${audioCodec(selectedAudio.codecs)} ${kbps(selectedAudio)}`.trim()]
       .filter(Boolean).join(' · ') || t('station.stream');
     controls();
@@ -469,7 +534,7 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
 
   /* ---------- 按纯音频 / 视频调整舞台布局 ---------- */
   function syncMediaLayout() {
-    const isVideo = !!kind && !!kind.video;
+    const isVideo = isVideoMedia();
     page.classList.toggle('is-video', isVideo);
     page.classList.toggle('is-audio', !isVideo);
     page.classList.toggle('is-live', live());
@@ -490,10 +555,13 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
   /* ---------- 电台信息 ---------- */
   function renderInfo() {
     const a = station.attributes;
+    const isVideo = isVideoMedia();
+    const isLive = live();
+    const isReplay = kind.kind === 'live' && !isLive;
     syncMediaLayout();
     document.title = `${a.name || id} · am-hook`;
-    $('eyebrow').textContent = kindLabel(station, kind);
-    $('kind-badge').textContent = kindLabel(station, kind);
+    $('eyebrow').textContent = kindLabel(station, kind, isReplay);
+    $('kind-badge').textContent = kindLabel(station, kind, isReplay);
     $('title').replaceChildren(a.name || id, a.contentRating === 'explicit' ? el('span', { className: 'explicit', textContent: 'E', title: t('search.explicit') }) : '');
     // 副标题：广播单集为所属节目（radio-show，链接到本站策展人页），直播电台为提供方
     const show = rel(station, 'radio-show').find((r) => r.attributes);
@@ -501,7 +569,7 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     const notes = notesOf(a);
     $('artist').replaceChildren(show ? (showPath ? el('a', { href: showPath, textContent: show.attributes.name }) : show.attributes.name)
       : a.stationProviderName || notes.tagline || 'Apple Music');
-    const seconds = Math.floor((a.durationInMillis || 0) / 1000);
+    const seconds = Math.floor((a.durationInMillis || (radio && radio.ended && radio.duration ? radio.duration * 1000 : 0)) / 1000);
     const duration = seconds > 0 ? formatTime(seconds) : '';
     const airRange = a.airTime ? formatRange(a.airTime.start, a.airTime.end) : '';
     const metaParts = [airRange, duration].filter(Boolean);
@@ -511,14 +579,22 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     $('apple-link').href = appleHref();
     $('apple-link').hidden = false;
     moreBtn.disabled = false;
-    $('hint').textContent = t(live() ? 'station.liveHint' : kind.video ? 'station.videoHint' : 'station.episodeHint');
-    $('download-label').textContent = t(kind.video ? 'mv.download' : 'station.downloadM4a');
-    $('save').textContent = t(kind.video ? 'mv.save' : 'station.saveM4a');
+    const hintKey = isLive && radio && radio.format && radio.format !== 'fmp4' ? 'station.nonFmp4Hint'
+      : isLive ? 'station.liveHint'
+        : isReplay ? 'station.replayHint'
+          : isVideo ? 'station.videoHint' : 'station.episodeHint';
+    $('hint').textContent = t(hintKey);
+    $('download-label').textContent = t(isVideo ? 'mv.download' : 'station.downloadM4a');
+    $('save').textContent = t(isVideo ? 'mv.save' : 'station.saveM4a');
+    $('warning').hidden = !(radio && radio.geoblocked);
+    $('warning').textContent = radio && radio.geoblocked ? t('station.geoblocked') : '';
 
-    // 信息卡片：所属节目 / 提供方、播出时间、时长、Station ID
+    // 信息卡片：所属节目 / 主持人 / 集数 / 提供方、播出时间、时长、Station ID
     const facts = [];
     if (show) facts.push([t('station.show'), showPath ? el('a', { href: showPath, textContent: show.attributes.name }) : show.attributes.name]);
     else if (a.stationProviderName) facts.push([t('station.provider'), a.stationProviderName]);
+    if (show && show.attributes.showHostName) facts.push([t('station.host'), show.attributes.showHostName]);
+    if (a.episodeNumber) facts.push([t('station.episodeNumber'), String(a.episodeNumber)]);
     if (airRange) facts.push([t('station.airTime'), airRange]);
     if (duration) facts.push([t('song.duration'), duration]);
     if (id) facts.push(['Station ID', id, true]);
@@ -538,7 +614,7 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
         $('ambient').classList.add('on');
       };
       $('artwork').onerror = () => { $('artwork').hidden = true; };
-      if (kind.video) {
+      if (isVideo) {
         const wide = a.editorialArtwork && (a.editorialArtwork.superHeroWide || a.editorialArtwork.subscriptionHero);
         const poster = wide ? artUrl(wide, 1600, 900, 'sr') : art;
         $('video').poster = poster;
@@ -602,13 +678,15 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     status('station.loadingStream');
     try {
       asset = await withToken(() => playAssets(station.attributes.playParams, { signal }));
-      const { openRadio } = await loadEngine();
+      const { openRadio, radioAudioFor, radioSubtitlesFor } = await loadEngine();
       radio = await openRadio(asset, { video: kind.video, signal });
       if (signal.aborted) return;
+      cachedBasePts = null;
       selectedVideo = radio.videos[0] || null;
-      const { radioAudioFor } = await loadEngine();
       selectedAudio = selectedVideo && selectedVideo.kind === 'video' ? radioAudioFor(selectedVideo, radio.audios) : radio.audios[0] || null;
+      selectedSubtitle = defaultSubtitleFor(radioSubtitlesFor(selectedVideo, radio.subtitles));
       $('token-box').hidden = true;
+      renderInfo();
       renderTracks();
       status(live() ? 'station.ready' : 'mv.ready');
     } catch (e) {
@@ -624,10 +702,10 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
 
   $('play').addEventListener('click', async () => {
     stopPlayback(); $('error').hidden = true; busy = true; controls(); status('mv.license');
-    const { RadioPlayback } = await loadEngine();
+    const { RadioPlayback, radioSubtitlesFor } = await loadEngine();
     const session = new RadioPlayback($('video'), {
       onStatus: (key) => {
-        if (downloadController) return;
+        if (downloadController || subtitleController) return;
         if (key === 'live') { status('station.onAir'); $('live-badge').hidden = false; return; }
         status(`mv.${key}`);
       },
@@ -636,7 +714,12 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     });
     playback = session;
     try {
-      await session.start({ asset, stationId: id, videoTrack: selectedVideo, audioTrack: selectedAudio });
+      await session.start({
+        asset, stationId: id, videoTrack: selectedVideo, audioTrack: selectedAudio,
+        subtitleTracks: radioSubtitlesFor(selectedVideo, radio.subtitles), activeSubtitle: selectedSubtitle,
+        captionMetadata: radio.captions || [],
+      });
+      if (session.basePts90k !== null && session.basePts90k !== undefined) cachedBasePts = session.basePts90k;
     } catch (e) {
       session.stop(); if (playback === session) playback = null;
       if (e.name === 'TokenError') needToken();
@@ -644,9 +727,10 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     } finally { busy = false; controls(); }
   });
 
-  /** 广播单集的标签：标题为单集名，艺人与专辑为所属节目，日期为播出日期，封面为单集封面 */
+  /** 广播单集或直播回放的标签：标题为单集名，艺人与专辑为所属节目，日期为播出日期，封面为单集封面 */
   async function episodeTags(downloadSignal) {
     const a = station.attributes;
+    const isVideo = isVideoMedia();
     const show = rel(station, 'radio-show').find((r) => r.attributes);
     const owner = (show && show.attributes.name) || a.stationProviderName || 'Apple Music';
     const art = artUrl((a.editorialArtwork && a.editorialArtwork.subscriptionCover) || a.artwork, 1200);
@@ -658,9 +742,9 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
       } catch (e) { if (e.name === 'AbortError') throw e; }
     }
     return buildIlst({
-      title: a.name, artist: owner, album: owner, albumArtist: owner, genre: t('station.kind.episode'),
+      title: a.name, artist: owner, album: owner, albumArtist: owner, genre: kindLabel(station, kind, !live()),
       date: a.airTime && a.airTime.start ? a.airTime.start.slice(0, 10) : '', rating: a.contentRating === 'explicit' ? 1 : 0,
-      cover, mediaType: kind.video ? 6 : 1,
+      cover, mediaType: isVideo ? 6 : 1,
     });
   }
 
@@ -672,18 +756,20 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     $('progress').value = 0; $('progress').hidden = false;
     try {
       const { downloadRadio } = await loadEngine();
+      const isVideo = isVideoMedia();
       result = await downloadRadio({
         asset, stationId: id, videoTrack: selectedVideo, audioTrack: selectedAudio, signal: downloadController.signal,
         onProgress: (value, bytes) => { $('progress').value = value; status('mv.downloading', { percent: Math.round(value * 100), size: (bytes / 1048576).toFixed(1) }); },
         onDefrag: () => { $('progress').removeAttribute('value'); status('mv.defrag'); },
         tags: () => episodeTags(downloadController.signal).catch((e) => { if (e.name === 'AbortError') throw e; console.warn('episode tags unavailable', e); return null; }),
       });
+      if (result.basePts90k !== null && result.basePts90k !== undefined) cachedBasePts = result.basePts90k;
       const name = station.attributes.name || id;
-      const ext = kind.video ? 'mp4' : 'm4a';
-      resultUrl = URL.createObjectURL(new File([result.file], `station.${ext}`, { type: kind.video ? 'video/mp4' : 'audio/mp4' }));
+      const ext = isVideo ? 'mp4' : 'm4a';
+      resultUrl = URL.createObjectURL(new File([result.file], `station.${ext}`, { type: isVideo ? 'video/mp4' : 'audio/mp4' }));
       $('save').href = resultUrl;
       $('save').download = `${name} (${id}).${ext}`.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
-      $('save').hidden = false; $('save').click(); status(kind.video ? 'mv.complete' : 'station.completeM4a');
+      $('save').hidden = false; $('save').click(); status(isVideo ? 'mv.complete' : 'station.completeM4a');
     } catch (e) {
       if (e.name === 'AbortError') status('mv.cancelled');
       else if (e.name === 'TokenError') needToken();
@@ -691,12 +777,60 @@ function mountStream({ root, signal, player: music, navigate, toast }, $) {
     } finally { downloadController = null; busy = false; $('progress').hidden = true; controls(); }
   });
 
+  $('download-subtitle').addEventListener('click', async () => {
+    if (!selectedSubtitle || subtitleBusy) return;
+    $('error').hidden = true; subtitleBusy = true; controls();
+    subtitleController = new AbortController();
+    if (subtitleResultUrl) { URL.revokeObjectURL(subtitleResultUrl); subtitleResultUrl = null; }
+    $('save-subtitle').hidden = true;
+    $('progress').value = 0; $('progress').hidden = false;
+    status('mv.downloadingVtt', { percent: 0 });
+    try {
+      const [{ probeRadioBasePts, radioSubtitlesFor }, { downloadWebVttSubtitle }] = await Promise.all([loadEngine(), loadWebVtt()]);
+      let basePts = playback?.basePts90k ?? cachedBasePts;
+      if (basePts === null || basePts === undefined) {
+        const probeTrack = selectedVideo || selectedAudio;
+        if (probeTrack) {
+          basePts = await probeRadioBasePts(probeTrack, {
+            signal: subtitleController.signal, peekedUrl: radio.peekedUrl, peekedPlaylist: radio.peekedPlaylist,
+          }).catch((e) => { if (e.name === 'AbortError') throw e; return null; });
+          if (basePts !== null && basePts !== undefined) cachedBasePts = basePts;
+        }
+      }
+      const downloaded = await downloadWebVttSubtitle(selectedSubtitle, {
+        mediaBasePts90k: basePts, signal: subtitleController.signal,
+        onProgress: (value) => { $('progress').value = value; status('mv.downloadingVtt', { percent: Math.round(value * 100) }); },
+      });
+      const name = station.attributes.name || id;
+      const subs = radioSubtitlesFor(selectedVideo, radio.subtitles);
+      const langSuffix = subs.length > 1 && selectedSubtitle.LANGUAGE ? `.${selectedSubtitle.LANGUAGE}` : '';
+      subtitleResultUrl = URL.createObjectURL(new Blob([downloaded.text], { type: 'text/vtt;charset=utf-8' }));
+      $('save-subtitle').href = subtitleResultUrl;
+      $('save-subtitle').download = `${name} (${id})${langSuffix}.vtt`.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+      $('save-subtitle').hidden = false;
+      $('save-subtitle').click();
+      status('mv.completeVtt', { n: downloaded.cues });
+    } catch (e) {
+      if (e.name === 'AbortError') status('mv.cancelled');
+      else error(e);
+    } finally {
+      subtitleController = null; subtitleBusy = false;
+      if (!downloadController) $('progress').hidden = true;
+      controls();
+    }
+  });
+
   // 电台与常驻播放条上的音乐同时只播放一个
   $('video').addEventListener('play', () => music.pause());
   music.onChange((current, playing) => { if (playing) $('video').pause(); });
   $('screen-play').addEventListener('click', () => $('play').click());
-  $('cancel').addEventListener('click', () => { downloadController?.abort(); stopPlayback(); status('mv.cancelled'); });
-  function cleanup() { downloadController?.abort(); stopPlayback(); if (resultUrl) URL.revokeObjectURL(resultUrl); result?.dispose(); result = null; resultUrl = null; }
+  $('cancel').addEventListener('click', () => { downloadController?.abort(); subtitleController?.abort(); stopPlayback(); status('mv.cancelled'); });
+  function cleanup() {
+    downloadController?.abort(); subtitleController?.abort(); stopPlayback();
+    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    if (subtitleResultUrl) URL.revokeObjectURL(subtitleResultUrl);
+    result?.dispose(); result = null; resultUrl = null; subtitleResultUrl = null;
+  }
   signal.addEventListener('abort', cleanup, { once: true });
   addEventListener('pagehide', cleanup, { signal });
   // 节目表每分钟刷新「正在直播」

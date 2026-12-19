@@ -938,18 +938,19 @@ pub struct StationLicense {
 
 /// 电台 license 服务器：Apple 的 HTTPS 地址，路径为 MusicKit 认识的几种 license 接口之一
 fn valid_license_url(raw: &str) -> bool {
-    const PATHS: [&str; 7] = [
+    const PATHS: [&str; 8] = [
         "/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense",
         "/WebObjects/MZPlay.woa/web/radio/versions/1/license",
         "/v1/radio/streaming-key-delivery",
         "/v1/hls/streaming-key-delivery",
+        "/v1/hls/anonymous/streaming-key-delivery",
         "/WebObjects/MZPlay.woa/wa/fpsRequest",
         "/WebObjects/MZPlayLocal.woa/wa/fpsRequest",
         "/WebObjects/MZPlay.woa/podcast/hls/license/streaming/start",
     ];
     reqwest::Url::parse(raw)
         .ok()
-        .is_some_and(|url| crate::state::is_apple_https(&url) && PATHS.iter().any(|p| url.path().ends_with(p)))
+        .is_some_and(|url| crate::state::is_apple_https(&url) && PATHS.contains(&url.path()))
 }
 
 /// `POST /station/license`：`{ url, body }` → 带 developer token 与 media-user-token 把 `body` POST 给 `url`，原样返回响应。
@@ -1151,6 +1152,8 @@ mod tests {
         assert!(valid_license_url("https://play.itunes.apple.com/WebObjects/MZPlay.woa/web/radio/versions/1/license"));
         assert!(valid_license_url("https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"));
         assert!(valid_license_url("https://play.music.apple.com/v1/radio/streaming-key-delivery"));
+        assert!(valid_license_url("https://play.itunes.apple.com/v1/hls/anonymous/streaming-key-delivery"));
+        assert!(!valid_license_url("https://play.itunes.apple.com/x/v1/hls/streaming-key-delivery"));
         assert!(!valid_license_url("https://example.com/v1/radio/streaming-key-delivery"));
         assert!(!valid_license_url("http://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"));
         assert!(!valid_license_url("https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/other"));

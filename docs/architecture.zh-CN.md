@@ -59,7 +59,7 @@ box 处理：FairPlay 元数据 box（`sinf`、`senc`、`saiz`、`saio`、`pssh`
 
 - 电台资源照常经 `/amp` 获取。需要账号的请求由服务端带上 developer token 与页面传来的 media-user-token 发往 `amp-api.music.apple.com`（不走 edge、不缓存）：`/station/next-tracks/<id>`、`/station/assets`（`/v1/play/assets?<playParams>&keyFormat=web`，返回 HLS 地址与 license 服务器）、`/station/catalog/...`、`/station/recent`、`/station/storefront`。为你推荐走同一条路：`/station/recommendations`（`/v1/me/recommendations`）与 `/station/recommendations/<id>/see-all`（`…/<id>/view/see-all`）。
 - 直播电台与广播单集的 HLS（`itsliveradio.apple.com`，允许跨源）由浏览器直接获取，fMP4 分片同时列出 FairPlay、PlayReady 与 Widevine 的 `EXT-X-KEY`。与 MV、AAC-LC 歌曲共用媒体 Worker：先用 Widevine（失败再用 PlayReady）生成 license 请求，按 license 服务器地址选择 MusicKit 的请求格式（如 `linear.tv.apple.com/v1/radio/streaming-key-delivery` 为 `{ adamId, challenge, uri, key-system, … }`），由 `/station/license` 带上两个 token（Widevine 另带 `X-Apple-Renewal`）发给 Apple——wrapper-lite 的 `/license` 不支持电台。取得内容密钥后在 Worker 中解密，交给 MediaSource 播放。
-- 直播没有 `#EXT-X-ENDLIST`：从窗口末尾往前 3 个分片开始，按 `TARGETDURATION` 刷新列表并按序号追加，落到窗口之外时跳到最新的位置。下载只用于点播，与 MV 相同：分片写入 OPFS 后整理为标准 MP4（只有音频时保留原来的轨道）。
+- 直播没有 `#EXT-X-ENDLIST`：从窗口末尾往前 3 个分片开始，按 `TARGETDURATION` 刷新列表并按序号追加，换 `#EXT-X-MAP` 或遇到 `#EXT-X-DISCONTINUITY` 时重置解码起点并用 `timestampOffset` 无缝衔接，落到窗口之外时跳到最新的位置。标着 `isLive` 但媒体播放列表带 `#EXT-X-ENDLIST` 的视频回放（如 Apple Music Live）按点播处理，支持播放、下载 MP4 与挂载/下载独立 WebVTT 字幕（`mv/webvtt.mjs`，经 `X-TIMESTAMP-MAP` 与 64 位 `tfdt` 归零对齐）。未加密的第三方 ADTS / MPEG-TS 音频直播流（如 Bloomberg Radio、BBC World Service）经 `audio/aac` MSE（或原生 HLS）在线播放，不可下载。fMP4 点播下载与 MV 相同：分片写入 OPFS 后整理为标准 MP4（只有音频时保留原来的轨道）。
 
 ## 功能地图
 
@@ -127,7 +127,7 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
   flac/                ALAC 转 FLAC 的 Worker、flac.wasm、FLAC 初始化分段
   ec3/                 EC-3 PCM 回退：解码 Worker（复用 joc.wasm 内置纯 Rust 无 FFmpeg E-AC-3 解码器）
   joc/                 全景声对象（JOC）：解码 Worker、joc.wasm、AudioWorklet 输出端、声场界面、rosella/（Studio2F 与 20 套 SADIE II PHRTF）、apple/（Apple 空间音频预设包）
-  mv/                  MV 播放列表与选轨（hls.mjs）、播放与下载（engine.mjs）、CEA-608 字幕、电台 HLS（radio.mjs）、样式
+  mv/                  MV 播放列表与选轨（hls.mjs）、播放与下载（engine.mjs）、CEA-608 与 WebVTT 字幕（webvtt.mjs）、电台 HLS（radio.mjs）、样式
   download/            批量下载：管理器（downloads.mjs）、下载中心（center.mjs）、iTunes 标签、ZIP、文件名、动态封面（motion.mjs）
   lyrics/              歌词界面：panel.mjs（接入播放器）、TTML 解析、LRC 导出、AMLL 打包、封面动态背景、节拍律动、字体库与字体目录
   views/               页面视图：<name>.html + <name>.mjs（+ <name>.css），由 app.mjs 挂载；共用部件：actions.mjs

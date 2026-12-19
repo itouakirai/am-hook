@@ -309,6 +309,10 @@
   margin: 4px; padding: 14px; border: 1px dashed var(--media-border-strong); border-radius: 10px;
   color: var(--muted); font-size: 13px; text-align: center;
 }
+.mv-sub-group { margin-top: 8px; }
+.mv-sub-group[hidden] { display: none; }
+.mv-sub-actions { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
+.mv-sub-btn { flex: 1; min-height: 40px; font-size: 13px; }
 
 /* ---------- 底部操作坞：等高按钮，仅主操作用品牌红 ---------- */
 .mv-dock { padding: 16px 20px 18px; border-top: 1px solid var(--media-border); }
@@ -388,6 +392,7 @@
   .mv-tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; overflow: visible; }
   .mv-tracks fieldset + fieldset { margin-top: 0; }
   .mv-tracks:has(> fieldset[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .mv-sub-group { grid-column: 1 / -1; margin-top: 8px; }
 }
 @container (max-width: 580px) {
   .mv-tracks { grid-template-columns: minmax(0, 1fr); }

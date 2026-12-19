@@ -100,7 +100,9 @@ test('path checks match src/amp.rs, src/state.rs and src/links.rs', () => {
   for (const ok of ['7-2Tqlz47h9yro', '19-5PhiYeah6j7F6y52tWymLI']) assert(validRecommendationId(ok), ok);
   for (const bad of ['', '7-2/../x', 'a b']) assert(!validRecommendationId(bad), bad);
   assert(validLicenseUrl('https://play.itunes.apple.com/WebObjects/MZPlay.woa/web/radio/versions/1/license'));
+  assert(validLicenseUrl('https://play.itunes.apple.com/v1/hls/anonymous/streaming-key-delivery'));
   for (const bad of ['https://example.com/v1/radio/streaming-key-delivery', 'http://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense',
+    'https://play.itunes.apple.com/x/v1/hls/streaming-key-delivery',
     'https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/other']) assert(!validLicenseUrl(bad), bad);
 });
 

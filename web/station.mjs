@@ -165,11 +165,15 @@ export function stationKind(res) {
   const a = (res && res.attributes) || {};
   const p = a.playParams || {};
   if (!res || res.type !== 'stations') return null;
-  const video = a.mediaKind === 'video' || p.mediaType === 1;
+  const video = String(a.mediaKind || '').toLowerCase() === 'video' || p.mediaType === 1;
   if (p.format === 'tracks') return { kind: 'tracks', video: false };
   if (a.isLive) return { kind: 'live', video };
   if (String(a.streamingRadioSubType || '').toLowerCase() === 'episode') return { kind: 'episode', video };
-  return { kind: p.format === 'stream' ? 'stream' : 'tracks', video };
+  if (p.format === 'stream') return { kind: 'stream', video };
+  if (['editorial', 'artistseeded', 'query', 'user', 'algorithmic', 'discovery'].includes(String(a.kind || '').toLowerCase())) {
+    return { kind: 'tracks', video: false };
+  }
+  return { kind: 'stream', video };
 }
 
 /* ---------- 接口 ---------- */
@@ -294,14 +298,16 @@ export function licenseBody(format, { adamId, challenge, uri, drm, queryParamete
   return { adamId, isLibrary: false, 'user-initiated': true, challenge, uri, 'key-system': keySystem };
 }
 
-/** 响应 → base64 license；status 不为 0 时抛出错误 */
+/** 响应 → base64 license；status 不为 0（含布尔值）时抛出错误 */
 export function licenseOf(format, data) {
   const entry = format === 'streaming' ? data && data['streaming-response'] && (data['streaming-response']['streaming-keys'] || [])[0]
     : format === 'podcast' ? data && (data['license-responses'] || [])[0] : data;
   if (!entry) throw new Error(t('station.noLicense'));
-  if (entry.status !== undefined && Number(entry.status) !== 0) throw new Error(t('station.licenseStatus', { status: entry.status }));
-  if (!entry.license) throw new Error(t('station.noLicense'));
-  return entry.license;
+  if (typeof entry.status === 'boolean') throw new Error(t('station.licenseStatus', { status: String(entry.status) }));
+  if (entry.status !== undefined && entry.status !== null && Number(entry.status) !== 0) throw new Error(t('station.licenseStatus', { status: entry.status }));
+  const encoded = entry.license || entry.ckc;
+  if (!encoded) throw new Error(t('station.noLicense'));
+  return encoded;
 }
 
 /**

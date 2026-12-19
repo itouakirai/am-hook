@@ -154,11 +154,12 @@ pub static ASSETS: &[Asset] = &[
     asset!("joc/output-worklet.js"),
     asset!("joc/scene.mjs"),
     asset!("joc/galaxy-buds.mjs"),
-    // MV 播放器（播放列表与选轨、播放与下载、CEA-608 字幕），以及电台：直播电台与广播单集的 HLS 播放与下载
+    // MV 播放器（播放列表与选轨、播放与下载、CEA-608 与 WebVTT 字幕），以及电台：直播电台与广播单集的 HLS 播放与下载
     asset!("mv/hls.mjs"),
     asset!("mv/engine.mjs"),
     asset!("mv/captions.mjs"),
     asset!("mv/cea608.mjs"),
+    asset!("mv/webvtt.mjs"),
     asset!("mv/style.css"),
     asset!("mv/radio.mjs"),
     // 批量下载（专辑 / 歌单 / 单曲）：下载管理器与下载中心、MP4 标签、ZIP 与文件名模板

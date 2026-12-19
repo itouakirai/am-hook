@@ -1,7 +1,7 @@
 // Opt-in browser integration test for Radio and the station pages. Requires a running am-hook, a media-user-token and Apple CDN access.
 // node tests/run.mjs live radio   (or: node tests/live/radio_live.cjs <playwright-package-path> [base] [token-file])
 //   base defaults to AM_HOOK_URL or http://127.0.0.1:8888; the token comes from token-file, AM_HOOK_MEDIA_USER_TOKEN,
-//   target/my-media-user-token.txt or target/test-media-user-token.txt.
+//   target/my-media-user-token.txt, target/test-media-user-token.txt or target/media-user-token-jp.txt.
 // Covers: Radio with "Your Stations"; a genre station (batches of next tracks, the endless queue; playback when wrapper-lite is online);
 // the personal station; an episode taken from the account's recently played radio (Widevine license through /station/license,
 // MSE playback, seeking, M4A download decoded by the size of its mdat); and live radio simulated by serving a sliding window over the
@@ -12,7 +12,7 @@ const path = require('node:path');
 const { chromium } = require(process.argv[2] || 'playwright');
 
 const base = (process.argv[3] || process.env.AM_HOOK_URL || 'http://127.0.0.1:8888').replace(/\/$/, '');
-const tokenFile = process.argv[4] || ['my-media-user-token.txt', 'test-media-user-token.txt']
+const tokenFile = process.argv[4] || ['my-media-user-token.txt', 'test-media-user-token.txt', 'media-user-token-jp.txt']
   .map((name) => path.join(__dirname, '../../target', name)).find((file) => fs.existsSync(file));
 const token = (process.env.AM_HOOK_MEDIA_USER_TOKEN || (tokenFile && fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, 'utf8') : '')).trim();
 if (!token) { console.log('No media-user-token: skipped'); process.exit(0); }
@@ -154,6 +154,30 @@ async function json(pathAndQuery, init = {}) {
       const live = await page.$eval('#video', (v) => ({ t: v.currentTime, ranges: v.buffered.length, paused: v.paused }));
       assert.ok(live.t > 30 && live.ranges === 1 && !live.paused, JSON.stringify(live));
       assert.ok(refreshes >= 3, `playlist refreshed ${refreshes} times`);
+      await page.unroute(`**/amp/v1/catalog/${sf}/stations/${episode.id}**`);
+      await page.unroute('**/station/assets?**');
+      await page.unroute('https://live.example.test/**');
+    }
+
+    if (sf !== 'cn') {
+      // Apple Music Live replay (marked isLive: true in catalog, yet VOD ENDLIST with WebVTT subtitles)
+      await page.goto(`${base}/https://music.apple.com/us/station/_/ra.6834006511`);
+      await page.waitForFunction(() => document.querySelector('#play') && !document.querySelector('#play').disabled, null, { timeout: 30000 });
+      assert.match((await page.textContent('#eyebrow')).trim(), /Video Replay/);
+      assert.equal(await page.locator('#download').isVisible(), true, 'live-labeled VOD replay should be downloadable');
+      assert.equal(await page.locator('#subtitle-group').isVisible(), true, 'replay should expose WebVTT subtitles');
+      await page.click('#play');
+      await page.waitForFunction(() => document.querySelector('#video').currentTime > 2, null, { timeout: 60000 });
+      await page.$eval('#video', (v) => { v.currentTime = 14.5; });
+      await page.waitForFunction(() => {
+        const v = document.querySelector('#video');
+        return v.currentTime >= 14.5 && Array.from(v.textTracks).some((t) => t.mode === 'showing' && t.activeCues && t.activeCues.length > 0);
+      }, null, { timeout: 30000 });
+      const subDl = page.waitForEvent('download', { timeout: 60000 });
+      await page.click('#download-subtitle');
+      const vttText = fs.readFileSync(await (await subDl).path(), 'utf8');
+      assert.match(vttText, /^WEBVTT/);
+      assert.match(vttText, /00:00:13\.582 --> 00:00:17\.720/);
     }
     assert.deepEqual(errors, []);
     console.log('radio live ok');

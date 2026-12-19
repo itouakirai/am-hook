@@ -1,5 +1,6 @@
 import { parseMedia, fetchResource } from './hls.mjs';
 import { BrowserCaptions } from './captions.mjs';
+import { WebVttPlayer, initTimescale, firstTfdt, mediaBasePts90k, probeBasePtsFromPlaylist } from './webvtt.mjs';
 
 // Workers of finished downloads, reused by the next Core so a batch does not refetch and recompile
 // media.wasm for every video; each is terminated after IDLE_MS unused.
@@ -62,7 +63,10 @@ async function prepare(core, id, track, name, signal) {
   // Prime decode origins from segment zero even when the user's first action is a seek.
   const firstRaw = await fetchResource(playlist.segments[0], signal);
   const firstClear = await core.call('fragment', name, firstRaw, keys.get(playlist.segments[0].key) || new Uint8Array(16), false, 0);
-  return { ...playlist, keys, init, name, track, firstRaw, firstClear };
+  return { ...playlist, keys, rawInit: raw, init, name, track, firstRaw, firstClear };
+}
+export function probeMvBasePts(track, { signal } = {}) {
+  return probeBasePtsFromPlaylist(track.url, { signal });
 }
 async function preparePair(core, id, video, audio, signal) {
   // Sequential initialization avoids duplicate work after a failed license.
@@ -104,7 +108,7 @@ export class Playback {
     this.video = video; this.onStatus = onStatus; this.onError = onError;
     this.controller = new AbortController(); this.core = new Core();
   }
-  async start(id, videoTrack, audioTrack, captionMetadata = []) {
+  async start(id, videoTrack, audioTrack, captionMetadata = [], subtitleTracks = [], activeSubtitle = null) {
     const signal = this.controller.signal, video = this.video;
     const types = [mime(videoTrack, true), mime(audioTrack, false)];
     if (!globalThis.MediaSource || types.some(t => !MediaSource.isTypeSupported(t))) throw new Error('Selected codec is not supported by this browser; select another video/audio track or download it.');
@@ -116,6 +120,11 @@ export class Playback {
     this.done = [false, false];
     for (let i = 0; i < 2; i++) await event(this.buffers[i], 'updateend', signal, () => this.buffers[i].appendBuffer(this.streams[i].init));
     this.captions = new BrowserCaptions(video, this.streams[0].init, captionMetadata.filter(m => m['GROUP-ID'] === videoTrack['CLOSED-CAPTIONS']));
+    if (subtitleTracks.length) {
+      const matchedSubs = videoTrack.SUBTITLES ? subtitleTracks.filter(m => m['GROUP-ID'] === videoTrack.SUBTITLES) : subtitleTracks;
+      const basePts = mediaBasePts90k(firstTfdt(this.streams[0].firstRaw), initTimescale(this.streams[0].rawInit));
+      this.webvtt = new WebVttPlayer(video, matchedSubs, { mediaBasePts90k: basePts, activeTrack: activeSubtitle, signal });
+    }
     this.onStatus('buffering');
     this.mediaError = () => this.fail(new Error(video.error?.message || 'Video decoding failed'));
     video.addEventListener('error', this.mediaError);
@@ -123,6 +132,7 @@ export class Playback {
     // Autoplay can be blocked after license acquisition; native controls remain available.
     video.play().catch(() => this.onStatus('pressPlay'));
   }
+  selectSubtitle(track) { this.webvtt?.select(track); }
   fail(error) { this.stop(); this.onError(error); }
   async pump(stream, index) {
     const signal = this.controller.signal, buffer = this.buffers[index]; let next = 0;
@@ -163,6 +173,7 @@ export class Playback {
   stop() {
     this.controller.abort(); this.core.close();
     this.captions?.destroy();
+    this.webvtt?.destroy();
     this.video.removeEventListener('error', this.mediaError);
     this.video.pause(); this.video.removeAttribute('src'); this.video.load();
     if (this.url) URL.revokeObjectURL(this.url);

@@ -12,10 +12,12 @@ const fs = require('node:fs');
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="A",DEFAULT=NO,URI="a.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="B",DEFAULT=YES,URI="b.m3u8"
 #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",LANGUAGE="en",INSTREAM-ID="CC1"
-#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360,CODECS="avc1.1,mp4a.40.2",AUDIO="aac"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="sub/en.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Deutsch",LANGUAGE="de",FORCED=YES,URI="sub/de.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360,CODECS="avc1.1,mp4a.40.2",AUDIO="aac",SUBTITLES="subs"
 low.m3u8
 #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=900,URI="ignored.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=200,RESOLUTION=1920x1080,CODECS="avc1.2,mp4a.40.2",AUDIO="aac"
+#EXT-X-STREAM-INF:BANDWIDTH=200,RESOLUTION=1920x1080,CODECS="avc1.2,mp4a.40.2",AUDIO="aac",SUBTITLES="subs"
 high.m3u8`, base);
   assert.equal(master.videos[0].BANDWIDTH, '200');
   assert.equal(master.videos.length, 2);
@@ -23,6 +25,9 @@ high.m3u8`, base);
   assert.equal(master.audios[0].codec, 'mp4a.40.2');
   assert.equal(master.captions[0]['INSTREAM-ID'], 'CC1');
   assert.equal(master.captions[0].LANGUAGE, 'en');
+  assert.equal(master.subtitles.length, 2);
+  assert.equal(master.subtitles[0].url, 'https://example.test/path/sub/en.m3u8');
+  assert.equal(master.subtitles[1].FORCED, 'YES');
   const playlist = `#EXTM3U
 #EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.microsoft.playready",URI="data:;base64,AAAA"
 #EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="other",URI="ignore"

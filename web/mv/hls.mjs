@@ -20,13 +20,14 @@ function absolute(uri, base) {
 }
 export function parseMaster(text, url) {
   if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('Invalid HLS master playlist');
-  const videos = [], audios = [], captions = []; let pending;
+  const videos = [], audios = [], captions = [], subtitles = []; let pending;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith('#EXT-X-MEDIA:')) {
       const a = attributes(line.slice(13));
       if (a.TYPE === 'AUDIO' && a.URI) audios.push({ ...a, url: absolute(a.URI, url) });
       if (a.TYPE === 'CLOSED-CAPTIONS') captions.push(a);
+      if (a.TYPE === 'SUBTITLES' && a.URI) subtitles.push({ ...a, url: absolute(a.URI, url) });
     } else if (line.startsWith('#EXT-X-STREAM-INF:')) pending = attributes(line.slice(18));
     else if (line && !line.startsWith('#') && pending) {
       if (pending.RESOLUTION) videos.push({ ...pending, url: absolute(line, url) });
@@ -39,7 +40,7 @@ export function parseMaster(text, url) {
       .find(c => /^(mp4a|ac-3|ec-3|ac-4)/.test(c)) || '';
   }
   if (!videos.length || !audios.length) throw new Error('No separate video/audio tracks found');
-  return { videos, audios, captions };
+  return { videos, audios, captions, subtitles };
 }
 export function recommendedAudio(video, audios) {
   return audios.find(a => a['GROUP-ID'] === video.AUDIO && a.DEFAULT === 'YES')

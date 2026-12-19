@@ -1,13 +1,17 @@
-// 电台的 HLS 播放与下载：直播电台（Apple Music 1、各地广播、直播过的视频节目）与广播单集（点播，音频或视频）。
+// 电台的 HLS 播放与下载：直播电台（Apple Music 1、各地广播、直播过的视频节目）、广播单集（点播，音频或视频）
+// 以及第三方未加密的 ADTS / MPEG-TS 音频直播流（如 Bloomberg Radio、BBC World Service）。
 // 与 MV 共用媒体 Worker（engine.mjs 的 Core：Widevine / PlayReady 请求、CENC / CBCS 解密与 defrag），区别在于：
 //   - HLS 地址与 license 服务器来自 /v1/play/assets（station.mjs 的 playAssets），license 由服务端带上 media-user-token
-//     直接请求 Apple（wrapper-lite 不支持电台的 license）；先试 Widevine，再试 PlayReady；
-//   - 地址可能是 master（视频：分离或合在一起的音轨；音频：几种码率），也可能直接是 media playlist；
-//   - 直播没有 #EXT-X-ENDLIST：从窗口末尾附近开始，按 TARGETDURATION 刷新列表，只往后追加；
+//     直接请求 Apple（wrapper-lite 不支持电台的 license）；先试 Widevine，再试 PlayReady；双轨视频/音频共享密钥缓存；
+//   - 地址可能是 master（视频：分离或合在一起的音轨；音频：几种码率，含主备 CDN 去重与 WebVTT 字幕轨），也可能直接是 media playlist；
+//   - 直播没有 #EXT-X-ENDLIST：从窗口末尾附近开始，按 TARGETDURATION 刷新列表，只往后追加；遇到换 #EXT-X-MAP 或
+//     #EXT-X-DISCONTINUITY 时重置 origin 并用 timestampOffset 无缝衔接；
 //     与 MusicKit 相同，分片里的 emsg（ID3：TIT2 / TPE1 / TALB，PRIV com.apple.radio.adamid）是当前播放的歌曲。
-// 下载只用于点播（有 ENDLIST），与 MV 相同写入 OPFS 再 defrag（engine.mjs 的 downloadStreams）。
+// 下载只用于 fMP4 点播（有 #EXT-X-ENDLIST），与 MV 相同写入 OPFS 再 defrag（engine.mjs 的 downloadStreams）。
 import { attributes, fetchResource } from '/assets/mv/hls.mjs';
 import { Core, downloadStreams } from '/assets/mv/engine.mjs';
+import { BrowserCaptions } from '/assets/mv/captions.mjs';
+import { WebVttPlayer, initTimescale, firstTfdt, mediaBasePts90k, probeBasePtsFromPlaylist } from '/assets/mv/webvtt.mjs';
 import { requestLicense } from '/assets/station.mjs';
 
 const WIDEVINE_KEYFORMAT = 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
@@ -26,48 +30,121 @@ function absolute(uri, base) {
 const isVideoCodec = (c) => /^(avc|hvc|hev|dvh|dvhe|av01|vp09)/.test(c);
 const isAudioCodec = (c) => /^(mp4a|ac-3|ec-3|ac-4|opus|flac|alac)/i.test(c);
 const splitCodecs = (value) => String(value || '').split(',').map((c) => c.trim()).filter(Boolean);
+const heightOf = (v) => Number(String(v && v.RESOLUTION || '').split('x')[1]) || 0;
+const bandwidthOf = (v) => Number((v && (v['AVERAGE-BANDWIDTH'] || v.BANDWIDTH)) || 0);
+
+/** Apple 活动 CDN 返回 /nogeo/ 占位流（当前 IP 所在地区不可用） */
+export function isGeoblockedRadioUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const u = new URL(url);
+    return u.hostname.toLowerCase().endsWith('.applemusic.com') && u.pathname.toLowerCase().includes('/nogeo/');
+  } catch {
+    return false;
+  }
+}
+
+/** 音频轨码率提示（kbps）：优先 BANDWIDTH / AVERAGE-BANDWIDTH，否则从 GROUP-ID 末尾数字提取（如 aac_256 → 256） */
+export function bitrateHintOf(track) {
+  const bw = bandwidthOf(track);
+  if (bw > 0) return Math.round(bw / 1000);
+  const group = String((track && track['GROUP-ID']) || '');
+  const m = /[_-](\d{2,4})$/.exec(group);
+  return m ? Number(m[1]) : 0;
+}
+
+function isSpatialDownmix(track) {
+  const tokens = String((track && track['GROUP-ID']) || '').toLowerCase().split(/[-_]/);
+  if (tokens.includes('downmix') || tokens.includes('binaural')) return true;
+  const chans = String((track && track.CHANNELS) || '').toUpperCase().split('/').map((s) => s.trim());
+  return chans.includes('DOWNMIX') || chans.includes('BINAURAL');
+}
+
+function variantDedupKey(item) {
+  return [
+    item.kind,
+    item.RESOLUTION || '',
+    item.codecs || '',
+    String(bandwidthOf(item)),
+    item.AUDIO || '',
+    item['GROUP-ID'] || '',
+    item.LANGUAGE || '',
+    item.CHANNELS || '',
+    item.NAME || '',
+    item['VIDEO-RANGE'] || '',
+  ].join('|');
+}
+
+function dedupeVariants(list) {
+  const out = [];
+  const byKey = new Map();
+  for (const item of list) {
+    const key = variantDedupKey(item);
+    const existing = byKey.get(key);
+    if (!existing) {
+      const entry = { ...item, fallbacks: [] };
+      byKey.set(key, entry);
+      out.push(entry);
+    } else if (item.url !== existing.url && !existing.fallbacks.includes(item.url)) {
+      existing.fallbacks.push(item.url);
+    }
+  }
+  return out;
+}
 
 /**
- * master playlist → { videos, audios }；不是 master（直接是 media playlist）时为 null。
- * 视频轨 { kind: 'video' | 'muxed', url, codecs, … }：有单独音轨组时为 video，否则音频合在视频里（muxed）；
- * 音频轨 { kind: 'audio', url, codecs, … }：EXT-X-MEDIA 的音轨，没有视频时为各码率的 STREAM-INF
+ * master playlist → { videos, audios, subtitles, captions }；不是 master（直接是 media playlist）时为 null。
+ * 视频轨 { kind: 'video' | 'muxed', url, codecs, fallbacks, … }：有单独音轨组时为 video，否则音频合在视频里（muxed）；
+ * 音频轨 { kind: 'audio', url, codecs, bitrateKbps, fallbacks, … }：EXT-X-MEDIA 的音轨，没有视频时为各码率的 STREAM-INF。
+ * 同一规格的主备 CDN 变体（如 liveradio + liveradiobackup）合并为一条，备用地址放在 fallbacks 里。
  */
 export function parseRadioMaster(text, url) {
   if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('Invalid HLS playlist');
   if (!/^#EXT-X-STREAM-INF:/m.test(text)) return null;
-  const variants = [], media = []; let pending = null;
+  const variants = [], media = [], subtitles = [], captions = []; let pending = null;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith('#EXT-X-MEDIA:')) {
       const a = attributes(line.slice(13));
       if (a.TYPE === 'AUDIO' && a.URI) media.push({ ...a, url: absolute(a.URI, url) });
+      else if (a.TYPE === 'SUBTITLES' && a.URI) subtitles.push({ ...a, url: absolute(a.URI, url) });
+      else if (a.TYPE === 'CLOSED-CAPTIONS') captions.push(a);
     } else if (line.startsWith('#EXT-X-STREAM-INF:')) pending = attributes(line.slice(18));
     else if (line && !line.startsWith('#') && pending) {
       variants.push({ ...pending, url: absolute(line, url) });
       pending = null;
     }
   }
-  const bandwidth = (v) => Number(v['AVERAGE-BANDWIDTH'] || v.BANDWIDTH || 0);
-  const videos = [], audios = [];
+  const rawVideos = [], rawAudios = [];
   for (const v of variants) {
     const codecs = splitCodecs(v.CODECS);
     const video = v.RESOLUTION || codecs.some(isVideoCodec);
     if (!video) {
       // 纯音频的 STREAM-INF（音频电台的几种码率）；音轨在 EXT-X-MEDIA 里时 STREAM-INF 的地址可能就是它
-      if (!media.some((m) => m.url === v.url)) audios.push({ ...v, kind: 'audio', codecs: codecs.filter(isAudioCodec).join(',') || 'mp4a.40.2' });
+      if (!media.some((m) => m.url === v.url)) {
+        const entry = { ...v, kind: 'audio', codecs: codecs.filter(isAudioCodec).join(',') || 'mp4a.40.2' };
+        entry.bitrateKbps = bitrateHintOf(entry);
+        rawAudios.push(entry);
+      }
       continue;
     }
     const separate = v.AUDIO && media.some((m) => m['GROUP-ID'] === v.AUDIO);
-    videos.push({ ...v, kind: separate ? 'video' : 'muxed', codecs: (separate ? codecs.filter(isVideoCodec) : codecs).join(',') });
+    rawVideos.push({ ...v, kind: separate ? 'video' : 'muxed', codecs: (separate ? codecs.filter(isVideoCodec) : codecs).join(',') });
   }
   for (const m of media) {
     const codec = variants.filter((v) => v.AUDIO === m['GROUP-ID']).flatMap((v) => splitCodecs(v.CODECS)).find(isAudioCodec) || '';
-    audios.push({ ...m, kind: 'audio', codecs: codec });
+    const entry = { ...m, kind: 'audio', codecs: codec };
+    entry.bitrateKbps = bitrateHintOf(entry);
+    rawAudios.push(entry);
   }
-  videos.sort((a, b) => bandwidth(b) - bandwidth(a));
-  audios.sort((a, b) => bandwidth(b) - bandwidth(a));
+  const videos = dedupeVariants(rawVideos);
+  const audios = dedupeVariants(rawAudios);
+  videos.sort((a, b) => heightOf(b) - heightOf(a) || bandwidthOf(b) - bandwidthOf(a));
+  audios.sort((a, b) => (b.bitrateKbps || bitrateHintOf(b)) - (a.bitrateKbps || bitrateHintOf(a))
+    || Number(isSpatialDownmix(a)) - Number(isSpatialDownmix(b))
+    || Number(b.DEFAULT === 'YES') - Number(a.DEFAULT === 'YES'));
   if (!videos.length && !audios.length) throw new Error('No playable streams in the HLS master playlist');
-  return { videos, audios };
+  return { videos, audios, subtitles, captions };
 }
 
 /** 视频轨默认搭配的音轨：同一音轨组里 DEFAULT=YES 的那条 */
@@ -76,10 +153,19 @@ export function radioAudioFor(video, audios) {
   return audios.find((a) => a['GROUP-ID'] === video.AUDIO && a.DEFAULT === 'YES') || audios.find((a) => a['GROUP-ID'] === video.AUDIO) || audios[0] || null;
 }
 
+/** 视频轨对应的 WebVTT 字幕轨：按 SUBTITLES 组筛选，未指定或无匹配时返回全部 */
+export function radioSubtitlesFor(video, subtitles) {
+  if (!subtitles || !subtitles.length) return [];
+  if (video && video.SUBTITLES) {
+    const matched = subtitles.filter((s) => s['GROUP-ID'] === video.SUBTITLES);
+    if (matched.length) return matched;
+  }
+  return subtitles;
+}
+
 /**
- * media playlist（点播或直播）→ { segments, targetDuration, mediaSequence, ended }。
- * 分片 { url, range?, duration, seq, start, init, key, discontinuity }：start 为在本列表中的起点（直播时随窗口滑动，不可直接比较），
- * key 为 keyset 的 ID（同一段分片同时列出 Widevine 与 PlayReady 的 EXT-X-KEY），keysets 为 ID → { widevine?, playready?, fairplay? }
+ * media playlist（点播或直播）→ { segments, keysets, targetDuration, mediaSequence, ended, duration, format }。
+ * format：有 #EXT-X-MAP 时为 'fmp4'；否则按分片后缀识别未加密的第三方流 'ts' / 'adts' / 'unknown'（加密的非 fMP4 报错）。
  */
 export function parseRadioMedia(text, url) {
   if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('Invalid HLS media playlist');
@@ -121,7 +207,6 @@ export function parseRadioMedia(text, url) {
     else if (line === '#EXT-X-ENDLIST') ended = true;
     else if (line && !line.startsWith('#')) {
       if (!Number.isFinite(duration) || duration <= 0) throw new Error('Missing HLS segment duration');
-      if (!init) throw new Error('Only fragmented MP4 radio streams are supported');
       keysOpen = false;
       let key = null;
       if (keyset && (keyset.widevine || keyset.playready || keyset.fairplay)) {
@@ -133,7 +218,15 @@ export function parseRadioMedia(text, url) {
     }
   }
   if (!segments.length) throw new Error('Empty HLS media playlist');
-  return { segments, keysets, targetDuration, mediaSequence, ended, duration: time };
+  let format = 'unknown';
+  if (segments.some((s) => !!s.init)) format = 'fmp4';
+  else {
+    const pathname = (() => { try { return new URL(segments[0].url).pathname.toLowerCase(); } catch { return ''; } })();
+    if (pathname.endsWith('.ts')) format = 'ts';
+    else if (pathname.endsWith('.aac') || pathname.endsWith('.adts')) format = 'adts';
+  }
+  if (format !== 'fmp4' && keysets.size > 0) throw new Error('Encrypted non-fMP4 radio streams are not supported');
+  return { segments, keysets, targetDuration, mediaSequence, ended, duration: time, format };
 }
 
 /* ---------- 初始化分片：pssh 与编码 ---------- */
@@ -306,21 +399,157 @@ export function parseEmsgs(raw) {
   return out;
 }
 
+/* ---------- 第三方未加密音频流：ADTS 去 ID3 与 MPEG-TS 提取 AAC ---------- */
+
+/** 剥离 ADTS 分片开头的 ID3v2 标签，并提取其中的歌曲信息 → { data, emsgs } */
+export function stripId3(raw) {
+  const emsgs = [];
+  let p = 0;
+  while (p + 10 <= raw.length && raw[p] === 0x49 && raw[p + 1] === 0x44 && raw[p + 2] === 0x33) {
+    const size = syncsafe(raw, p + 6);
+    const footer = raw[p + 5] & 0x10 ? 10 : 0;
+    const total = 10 + size + footer;
+    if (p + total > raw.length) break;
+    const id3 = parseId3(raw.subarray(p, p + total));
+    if (id3) emsgs.push({ time: 0, id3 });
+    p += total;
+  }
+  return { data: p ? raw.subarray(p) : raw, emsgs };
+}
+
+/** 从 188 字节 MPEG-TS 分片里提取 ADTS AAC 音频净荷（PAT → PMT → 0x0f；无表时回退 0xC0..0xDF PES） */
+export function demuxTsAudio(raw) {
+  let start = 0;
+  while (start + 188 <= raw.length && raw[start] !== 0x47) start++;
+  let pmtPid = -1;
+  let audioPid = -1;
+  const chunks = [];
+  const fallbackChunks = [];
+  let inFallbackPes = false;
+  let fallbackPid = -1;
+
+  for (let p = start; p + 188 <= raw.length; p += 188) {
+    if (raw[p] !== 0x47) break;
+    const pusi = (raw[p + 1] >> 6) & 1;
+    const pid = ((raw[p + 1] & 0x1f) << 8) | raw[p + 2];
+    const afc = (raw[p + 3] >> 4) & 3;
+    if (afc === 0 || afc === 2) continue;
+    let off = p + 4;
+    if (afc === 3) {
+      off += 1 + raw[off];
+      if (off >= p + 188) continue;
+    }
+    const end = p + 188;
+
+    if (pid === 0 && pusi && off < end) {
+      const t = off + 1 + raw[off];
+      if (t + 8 <= end && raw[t] === 0x00) {
+        const secLen = ((raw[t + 1] & 0x0f) << 8) | raw[t + 2];
+        const secEnd = Math.min(end, t + 3 + secLen - 4);
+        for (let q = t + 8; q + 4 <= secEnd; q += 4) {
+          const program = (raw[q] << 8) | raw[q + 1];
+          if (program !== 0) {
+            pmtPid = ((raw[q + 2] & 0x1f) << 8) | raw[q + 3];
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (pid === pmtPid && pusi && off < end) {
+      const t = off + 1 + raw[off];
+      if (t + 12 <= end && raw[t] === 0x02) {
+        const secLen = ((raw[t + 1] & 0x0f) << 8) | raw[t + 2];
+        const secEnd = Math.min(end, t + 3 + secLen - 4);
+        const progInfoLen = ((raw[t + 10] & 0x0f) << 8) | raw[t + 11];
+        for (let q = t + 12 + progInfoLen; q + 5 <= secEnd;) {
+          const streamType = raw[q];
+          const elemPid = ((raw[q + 1] & 0x1f) << 8) | raw[q + 2];
+          const esInfoLen = ((raw[q + 3] & 0x0f) << 8) | raw[q + 4];
+          if (streamType === 0x0f) { audioPid = elemPid; break; }
+          q += 5 + esInfoLen;
+        }
+      }
+      continue;
+    }
+
+    const extractPes = (target) => {
+      if (pusi && off + 9 <= end && raw[off] === 0x00 && raw[off + 1] === 0x00 && raw[off + 2] === 0x01) {
+        const streamId = raw[off + 3];
+        if (streamId >= 0xc0 && streamId <= 0xdf) {
+          const hdrLen = raw[off + 8];
+          const payload = off + 9 + hdrLen;
+          if (payload < end) target.push(raw.subarray(payload, end));
+          return true;
+        }
+        return false;
+      }
+      if (!pusi && off < end) target.push(raw.subarray(off, end));
+      return true;
+    };
+
+    if (audioPid >= 0 && pid === audioPid) {
+      extractPes(chunks);
+    } else if (audioPid < 0) {
+      if (fallbackPid < 0 && pusi && off + 9 <= end && raw[off] === 0x00 && raw[off + 1] === 0x00 && raw[off + 2] === 0x01
+        && raw[off + 3] >= 0xc0 && raw[off + 3] <= 0xdf) {
+        fallbackPid = pid;
+        inFallbackPes = true;
+      }
+      if (inFallbackPes && pid === fallbackPid) extractPes(fallbackChunks);
+    }
+  }
+
+  const picked = chunks.length ? chunks : fallbackChunks;
+  const total = picked.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of picked) { out.set(chunk, at); at += chunk.length; }
+  return out;
+}
+
 /* ---------- 单条媒体流 ---------- */
+
+/** 拉取播放列表文本；主地址网络错误或 5xx 时按 fallbacks 顺序切换 */
+async function fetchPlaylistWithFallback(urls, signal) {
+  let lastError = null;
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const res = await fetch(urls[i], { signal });
+      if (!res.ok) {
+        const err = new Error(`Playlist HTTP ${res.status}`);
+        if (res.status >= 500 && i + 1 < urls.length) { lastError = err; continue; }
+        throw err;
+      }
+      return { text: await res.text(), url: res.url || urls[i] };
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+      lastError = err;
+      if (i + 1 >= urls.length) throw err;
+    }
+  }
+  throw lastError || new Error('Playlist unavailable');
+}
 
 /**
  * 一条 media playlist：拉取与刷新播放列表、初始化分片、内容密钥与解密。
- * ctx：{ core, asset, stationId, signal }；name / base 为媒体 Worker 中的流名与合并时的轨道编号
+ * ctx：{ core, asset, stationId, signal, keyCache }；name / base 为媒体 Worker 中的流名与合并时的轨道编号
  */
 class RadioStream {
   constructor(ctx, track, name, base) {
     Object.assign(this, { ctx, track, name, base });
-    this.keys = new Map(); this.keysets = new Map(); this.initRef = ''; this.init = null; this.firstRaw = null;
+    this.keyCache = ctx.keyCache || new Map();
+    this.keysets = new Map();
+    this.initRef = '';
+    this.rawInit = null;
+    this.init = null;
+    this.firstRaw = null;
   }
   async load() {
-    const res = await fetch(this.track.url, { signal: this.ctx.signal });
-    if (!res.ok) throw new Error(`Playlist HTTP ${res.status}`);
-    const { keysets, ...playlist } = parseRadioMedia(await res.text(), res.url || this.track.url);
+    const urls = [this.track.url, ...(this.track.fallbacks || [])];
+    const { text, url } = await fetchPlaylistWithFallback(urls, this.ctx.signal);
+    const { keysets, ...playlist } = parseRadioMedia(text, url);
     // 直播刷新时保留已有的 keyset（含初始化分片 pssh 得来的）
     for (const [id, keyset] of keysets) this.keysets.set(id, keyset);
     Object.assign(this, playlist);
@@ -331,6 +560,7 @@ class RadioStream {
   bySeq(seq) { return this.segments.find((s) => s.seq === seq) || null; }
   /** 分片的初始化分片与上一个不同时（第一次、换了 EXT-X-MAP）取来交给媒体 Worker，返回解密后的初始化分片，没有变化时为 null */
   async prepareInit(segment) {
+    if (!segment.init) return null;
     const ref = JSON.stringify(segment.init);
     if (ref === this.initRef) return null;
     const raw = await fetchResource(segment.init, this.ctx.signal);
@@ -342,29 +572,39 @@ class RadioStream {
       this.keysets.set(id, keyset);
       this.initKey = id;
     }
+    this.rawInit = raw;
     this.init = await this.ctx.core.call('init', this.name, raw, this.base);
     this.initRef = ref;
     if (!this.track.codecs) this.track.codecs = codecsFromInit(this.init);
+    return this.init;
+  }
+  /** 遇到 #EXT-X-DISCONTINUITY 且 #EXT-X-MAP 未变化时重新打开 wasm Stream，重置 origin 避免 tfdt 回退报错 */
+  async resetInit(segment) {
+    if (!this.rawInit) {
+      if (!segment.init) return null;
+      this.rawInit = await fetchResource(segment.init, this.ctx.signal);
+    }
+    this.init = await this.ctx.core.call('init', this.name, this.rawInit, this.base);
     return this.init;
   }
   keyOf(segment) { return segment.key || this.initKey || null; }
   async key(segment) {
     const id = this.keyOf(segment);
     if (!id) return new Uint8Array(16);
-    if (!this.keys.has(id)) {
+    if (!this.keyCache.has(id)) {
       const pending = acquireKey(this.ctx, this.keysets.get(id) || {});
-      pending.catch(() => this.keys.delete(id));
-      this.keys.set(id, pending);
+      pending.catch(() => this.keyCache.delete(id));
+      this.keyCache.set(id, pending);
     }
-    return this.keys.get(id);
+    return this.keyCache.get(id);
   }
-  /** 一个分片：{ raw（原始字节，下载时用）, clear（解密后的 moof + mdat）, emsgs } */
+  /** 一个分片：{ raw（原始字节，用于提取 tfdt）, clear（解密后的 moof + mdat）, emsgs } */
   async fragment(segment, mux = false, sequence = 0) {
     const raw = segment === this.segments[0] && this.firstRaw ? this.firstRaw : await fetchResource(segment, this.ctx.signal);
     const emsgs = parseEmsgs(raw);
     const key = await this.key(segment);
     const clear = await this.ctx.core.call('fragment', this.name, raw, key, mux, sequence);
-    return { clear, emsgs };
+    return { raw, clear, emsgs };
   }
 }
 
@@ -395,8 +635,8 @@ async function acquireKey({ core, asset, stationId, signal }, keyset) {
 /* ---------- 打开电台 ---------- */
 
 /**
- * asset（playAssets 的结果）→ { master, videos, audios, single }：master 时列出各轨道，否则只有一条 media playlist（single，
- * kind 为 audio 或 muxed，取决于电台的 mediaKind）
+ * asset（playAssets 的结果）→ { videos, audios, subtitles, captions, single, ended, duration, format, geoblocked, peekedUrl, peekedPlaylist }。
+ * 会预读首选轨的 media playlist 一次，用于区分「标着 live 但实际是 VOD 回放」（#EXT-X-ENDLIST）、时长以及第三方非 fMP4 流。
  */
 export async function openRadio(asset, { video = false, signal } = {}) {
   const res = await fetch(asset.url, { signal });
@@ -404,9 +644,57 @@ export async function openRadio(asset, { video = false, signal } = {}) {
   const text = await res.text();
   const url = res.url || asset.url;
   const master = parseRadioMaster(text, url);
-  if (master) return { ...master, single: null };
-  const single = { kind: video ? 'muxed' : 'audio', url, codecs: '' };
-  return { videos: video ? [single] : [], audios: video ? [] : [single], single };
+  if (master) {
+    let ended = null, duration = 0, format = 'fmp4', peekedUrl = '', peekedPlaylist = null;
+    const peekTrack = master.videos[0] || master.audios[0];
+    if (peekTrack) {
+      try {
+        const peek = await fetchPlaylistWithFallback([peekTrack.url, ...(peekTrack.fallbacks || [])], signal);
+        peekedUrl = peek.url;
+        if (!/^#EXT-X-STREAM-INF:/m.test(peek.text)) {
+          peekedPlaylist = parseRadioMedia(peek.text, peek.url);
+          ended = peekedPlaylist.ended;
+          duration = peekedPlaylist.duration;
+          format = peekedPlaylist.format;
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+      }
+    }
+    return {
+      ...master,
+      single: null,
+      ended,
+      duration,
+      format,
+      geoblocked: isGeoblockedRadioUrl(url) || isGeoblockedRadioUrl(peekedUrl),
+      peekedUrl,
+      peekedPlaylist,
+    };
+  }
+  const pl = parseRadioMedia(text, url);
+  const single = { kind: video ? 'muxed' : 'audio', url, codecs: '', fallbacks: [] };
+  return {
+    videos: video ? [single] : [],
+    audios: video ? [] : [single],
+    subtitles: [],
+    captions: [],
+    single,
+    ended: pl.ended,
+    duration: pl.duration,
+    format: pl.format,
+    geoblocked: isGeoblockedRadioUrl(url),
+    peekedUrl: url,
+    peekedPlaylist: pl,
+  };
+}
+
+/** 探测电台首选音视频轨的 90 kHz 基准 PTS（BigInt），供独立 WebVTT 字幕下载使用 */
+export function probeRadioBasePts(track, { signal, peekedUrl = '', peekedPlaylist = null } = {}) {
+  return probeBasePtsFromPlaylist(track.url, {
+    signal,
+    playlist: peekedUrl && peekedUrl === track.url ? peekedPlaylist : null,
+  });
 }
 
 /** 选择的轨道 → 要拉取的流：视频（分离的音轨另开一条）或只有音频 */
@@ -450,17 +738,18 @@ function contains(buffer, time) {
 
 /**
  * 电台播放（MSE）。onStatus(key)：'buffering' | 'playing' | 'pressPlay' | 'live'；onError(error)；
- * onMetadata({ title, performer, album, adamIds })：直播电台当前播放的歌曲（emsg）
+ * onMetadata({ title, performer, album, adamIds })：直播电台当前播放的歌曲（emsg / ID3）
  */
 export class RadioPlayback {
   constructor(video, { onStatus, onError, onMetadata } = {}) {
     Object.assign(this, { video, onStatus: onStatus || (() => {}), onError: onError || (() => {}), onMetadata: onMetadata || (() => {}) });
     this.controller = new AbortController(); this.core = new Core(); this.cues = [];
+    this.basePts90k = null;
   }
   /** asset、stationId：见 openRadio / station.mjs；videoTrack / audioTrack：openRadio 列出的轨道 */
-  async start({ asset, stationId, videoTrack, audioTrack }) {
+  async start({ asset, stationId, videoTrack, audioTrack, subtitleTracks = [], activeSubtitle = null, captionMetadata = [] }) {
     const signal = this.controller.signal, video = this.video;
-    const ctx = { core: this.core, asset, stationId, signal };
+    const ctx = { core: this.core, asset, stationId, signal, keyCache: new Map() };
     const tracks = selectedTracks(videoTrack, audioTrack);
     if (!tracks.length) throw new Error('No stream selected');
     this.streams = await Promise.all(tracks.map((track, i) => new RadioStream(ctx, track, i ? 'audio' : track.kind === 'audio' ? 'audio' : 'video', i ? 100 : 1).load()));
@@ -470,8 +759,15 @@ export class RadioPlayback {
     const startSeq = this.live ? first.segments[Math.max(0, first.segments.length - LIVE_START_SEGMENTS)].seq : first.segments[0].seq;
     for (const s of this.streams) {
       s.next = this.live ? (s.bySeq(startSeq) || s.segments[Math.max(0, s.segments.length - LIVE_START_SEGMENTS)]) : s.segments[0];
-      s.timeline = 0; // 已追加分片的累计时长（直播的当前位置，用于 emsg）
+      s.timeline = 0; // 已追加分片的累计位置（直播的当前位置，用于 emsg / discontinuity）
     }
+
+    // 未加密第三方音频直播流（ADTS .aac / MPEG-TS .ts）
+    if (first.format === 'adts' || first.format === 'ts') {
+      await this.startRawAudio(first);
+      return;
+    }
+
     // 先取得初始化分片与 key：codecs 没写在播放列表里时要从初始化分片读出
     const inits = [];
     for (const s of this.streams) { inits.push(await s.prepareInit(s.next)); await s.key(s.next); }
@@ -479,11 +775,25 @@ export class RadioPlayback {
     if (!globalThis.MediaSource || types.some((t) => !MediaSource.isTypeSupported(t))) {
       throw new Error(`This browser cannot play ${types.join(' + ')}`);
     }
+
+    // 点播且有 WebVTT 字幕时预取 seg0 算出 64 位 tfdt 对应的 90 kHz PTS（pumpVod 直接复用 firstRaw）
+    this.pendingSubtitles = { tracks: subtitleTracks, active: activeSubtitle };
+    if (!this.live && subtitleTracks.length) {
+      first.firstRaw = await fetchResource(first.segments[0], signal);
+      this.basePts90k = mediaBasePts90k(firstTfdt(first.firstRaw), initTimescale(first.rawInit));
+    }
+
     this.source = new MediaSource(); this.url = URL.createObjectURL(this.source);
     await event(this.source, 'sourceopen', signal, () => { video.src = this.url; });
     if (!this.live) this.source.duration = Math.max(...this.streams.map((s) => s.duration));
     this.buffers = types.map((t) => this.source.addSourceBuffer(t));
     for (let i = 0; i < this.buffers.length; i++) await event(this.buffers[i], 'updateend', signal, () => this.buffers[i].appendBuffer(inits[i]));
+    if (inits[0] && (videoTrack || first.track.kind !== 'audio')) {
+      this.captions = new BrowserCaptions(video, inits[0], captionMetadata.filter((m) => m['GROUP-ID'] === (videoTrack && videoTrack['CLOSED-CAPTIONS'])));
+    }
+    if (!this.live && subtitleTracks.length) {
+      this.webvtt = new WebVttPlayer(video, subtitleTracks, { mediaBasePts90k: this.basePts90k, activeTrack: activeSubtitle, signal });
+    }
     this.onStatus('buffering');
     this.mediaError = () => this.fail(new Error(video.error?.message || 'Decoding failed'));
     video.addEventListener('error', this.mediaError);
@@ -494,6 +804,82 @@ export class RadioPlayback {
     if (this.live) this.refreshLoop().catch((e) => { if (!signal.aborted) this.fail(e); });
     video.play().catch(() => this.onStatus('pressPlay'));
   }
+
+  /** 未加密的 ADTS / MPEG-TS 音频流：MSE audio/aac（sequence 模式），不支持时回退 Safari 原生 HLS */
+  async startRawAudio(stream) {
+    const signal = this.controller.signal, video = this.video;
+    if (globalThis.MediaSource && MediaSource.isTypeSupported('audio/aac')) {
+      this.source = new MediaSource();
+      this.url = URL.createObjectURL(this.source);
+      await event(this.source, 'sourceopen', signal, () => { video.src = this.url; });
+      const buffer = this.source.addSourceBuffer('audio/aac');
+      if (buffer.mode !== 'sequence') {
+        try { buffer.mode = 'sequence'; } catch { /* 部分环境只读 */ }
+      }
+      this.buffers = [buffer];
+      this.onStatus('buffering');
+      this.mediaError = () => this.fail(new Error(video.error?.message || 'Decoding failed'));
+      video.addEventListener('error', this.mediaError);
+      this.timeUpdate = () => this.showCues();
+      video.addEventListener('timeupdate', this.timeUpdate);
+      this.pumpRawAudio(stream).catch((e) => { if (!signal.aborted) this.fail(e); });
+      if (this.live) this.refreshLoop().catch((e) => { if (!signal.aborted) this.fail(e); });
+      video.play().catch(() => this.onStatus('pressPlay'));
+      return;
+    }
+    if (video.canPlayType && video.canPlayType('application/vnd.apple.mpegurl')) {
+      this.onStatus('buffering');
+      this.mediaError = () => this.fail(new Error(video.error?.message || 'Decoding failed'));
+      video.addEventListener('error', this.mediaError);
+      video.src = stream.track.url;
+      this.onStatus(this.live ? 'live' : 'playing');
+      video.play().catch(() => this.onStatus('pressPlay'));
+      return;
+    }
+    throw new Error('This browser cannot play unencrypted AAC/MPEG-TS radio streams');
+  }
+
+  async pumpRawAudio(stream) {
+    const signal = this.controller.signal;
+    const buffer = this.buffers[0];
+    while (!signal.aborted) {
+      const now = this.video.currentTime;
+      const end = buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : 0;
+      const segment = stream.next;
+      if (!segment || end - now > Math.max(3 * stream.targetDuration, 12)) {
+        if (!segment && !this.live && this.source.readyState === 'open' && !buffer.updating) this.source.endOfStream();
+        await delay(250, signal);
+        this.jumpGap();
+        continue;
+      }
+      await this.trim(0);
+      let raw;
+      try {
+        raw = await fetchResource(segment, signal);
+      } catch (error) {
+        if (!this.live || !/HTTP 4\d\d/.test(error.message)) throw error;
+        stream.next = stream.segments[Math.max(0, stream.segments.length - LIVE_START_SEGMENTS)];
+        continue;
+      }
+      signal.throwIfAborted();
+      let payload = raw;
+      if (stream.format === 'adts') {
+        const stripped = stripId3(raw);
+        for (const { id3 } of stripped.emsgs) this.cues.push({ at: stream.timeline, id3 });
+        payload = stripped.data;
+      } else {
+        payload = demuxTsAudio(raw);
+      }
+      if (payload.length) await this.append(0, payload);
+      stream.timeline = buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : stream.timeline + segment.duration;
+      stream.next = stream.after(segment.seq);
+      this.onStatus(this.live ? 'live' : 'playing');
+      this.jumpGap();
+      this.showCues();
+    }
+  }
+
+  selectSubtitle(track) { this.webvtt?.select(track); }
   fail(error) { this.stop(); this.onError(error); }
   async append(index, data) {
     const buffer = this.buffers[index], signal = this.controller.signal;
@@ -543,6 +929,7 @@ export class RadioPlayback {
       const { clear } = await stream.fragment(segment);
       signal.throwIfAborted();
       await this.append(index, clear);
+      if (index === 0) this.captions?.append(clear, next, segment.start, segment.start + segment.duration);
       next++; this.onStatus('playing');
     }
   }
@@ -556,7 +943,13 @@ export class RadioPlayback {
       if (!segment || end - now > Math.max(3 * stream.targetDuration, 12)) { await delay(250, signal); this.jumpGap(); continue; }
       await this.trim(index);
       const init = await stream.prepareInit(segment);
-      if (init) await this.append(index, init);
+      const reset = !!init || segment.discontinuity;
+      if (reset) {
+        const joinAt = buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : stream.timeline;
+        if (segment.discontinuity && !init) await stream.resetInit(segment);
+        buffer.timestampOffset = joinAt;
+        if (init) await this.append(index, init);
+      }
       let fragment;
       try {
         fragment = await stream.fragment(segment);
@@ -567,9 +960,15 @@ export class RadioPlayback {
         continue;
       }
       signal.throwIfAborted();
+      if (index === 0 && !this.webvtt && this.pendingSubtitles?.tracks?.length) {
+        this.basePts90k = mediaBasePts90k(firstTfdt(fragment.raw), initTimescale(stream.rawInit));
+        this.webvtt = new WebVttPlayer(this.video, this.pendingSubtitles.tracks, {
+          mediaBasePts90k: this.basePts90k, activeTrack: this.pendingSubtitles.active, signal,
+        });
+      }
       if (index === 0) for (const { id3 } of fragment.emsgs) this.cues.push({ at: stream.timeline, id3 });
       await this.append(index, fragment.clear);
-      stream.timeline += segment.duration;
+      stream.timeline = buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : stream.timeline + segment.duration;
       stream.next = stream.after(segment.seq);
       this.onStatus('live');
       this.jumpGap();
@@ -610,8 +1009,10 @@ export class RadioPlayback {
   }
   stop() {
     this.controller.abort(); this.core.close();
-    this.video.removeEventListener('error', this.mediaError);
-    this.video.removeEventListener('timeupdate', this.timeUpdate);
+    this.captions?.destroy();
+    this.webvtt?.destroy();
+    if (this.mediaError) this.video.removeEventListener('error', this.mediaError);
+    if (this.timeUpdate) this.video.removeEventListener('timeupdate', this.timeUpdate);
     this.video.pause(); this.video.removeAttribute('src'); this.video.load();
     if (this.url) URL.revokeObjectURL(this.url);
   }
@@ -620,19 +1021,22 @@ export class RadioPlayback {
 /* ---------- 下载（点播） ---------- */
 
 /**
- * 广播单集下载为 MP4（视频）或 M4A（只有音频）：与 MV 下载相同的 OPFS 写入与 defrag。返回 { file, crc, dispose }
+ * 广播单集或直播回放下载为 MP4（视频）或 M4A（只有音频）：与 MV 下载相同的 OPFS 写入与 defrag。
+ * 返回 { file, crc, dispose, basePts90k }
  * opts：{ asset, stationId, videoTrack, audioTrack, signal, onProgress, onDefrag, tags }
  */
 export async function downloadRadio({ asset, stationId, videoTrack, audioTrack, signal, onProgress, onDefrag, tags }) {
   const tracks = selectedTracks(videoTrack, audioTrack);
-  return downloadStreams({
+  let basePts90k = null;
+  const result = await downloadStreams({
     signal, onProgress, onDefrag, tags,
     bandwidth: Number(tracks[0]['AVERAGE-BANDWIDTH'] || tracks[0].BANDWIDTH || 0),
     prepare: async (core) => {
-      const ctx = { core, asset, stationId, signal };
+      const ctx = { core, asset, stationId, signal, keyCache: new Map() };
       const out = [];
       for (const [i, track] of tracks.entries()) {
         const stream = await new RadioStream(ctx, track, i ? 'audio' : track.kind === 'audio' ? 'audio' : 'video', i ? 100 : 1).load();
+        if (stream.format !== 'fmp4') throw new Error('Only fragmented MP4 streams can be downloaded');
         if (!stream.ended) throw new Error('Live streams cannot be downloaded');
         if (stream.segments.some((s) => JSON.stringify(s.init) !== JSON.stringify(stream.segments[0].init))) {
           throw new Error('Changing initialization segments are not supported');
@@ -646,9 +1050,11 @@ export async function downloadRadio({ asset, stationId, videoTrack, audioTrack, 
         }
         for (const segment of stream.segments) segment.key = stream.keyOf(segment);
         stream.firstRaw = await fetchResource(stream.segments[0], signal);
+        if (i === 0) basePts90k = mediaBasePts90k(firstTfdt(stream.firstRaw), initTimescale(stream.rawInit));
         out.push({ name: stream.name, segments: stream.segments, keys, init: stream.init, firstRaw: stream.firstRaw, duration: stream.duration });
       }
       return out;
     },
   });
+  return { ...result, basePts90k };
 }

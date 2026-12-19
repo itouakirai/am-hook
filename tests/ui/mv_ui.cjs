@@ -134,6 +134,72 @@ async function toggleLang(page) {
       assert.deepEqual(errors, []);
       await context.close(); scenarios++;
     }
-    console.log(`MV UI: ${scenarios} viewport/language/theme scenarios passed, including keyboard selection, audio recommendation, loading errors and post pages.`);
+    // WebVTT 外挂字幕：下拉切换、下载去重合并后的 .vtt、手机/桌面无横向溢出
+    const vttMaster = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="Stereo",DEFAULT=YES,CHANNELS="2",URI="audio.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="en.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Japanese",LANGUAGE="ja",DEFAULT=NO,URI="ja.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="stereo",SUBTITLES="subs",FRAME-RATE=24
+hd.m3u8`;
+    const vttPlaylist = (prefix) => `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:6.0,
+${prefix}-0.webvtt
+#EXTINF:6.0,
+${prefix}-1.webvtt
+#EXT-X-ENDLIST`;
+    const vttSeg = (line, start, end) => `WEBVTT
+X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000
+
+${start} --> ${end}
+${line}
+`;
+    for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) {
+      const context = await browser.newContext({ viewport: { width, height: 900 } });
+      await context.addInitScript(l => localStorage.setItem('am-hook:lang', l), lang);
+      await context.route('**/*', route => {
+        const url = new URL(route.request().url());
+        const cors = { 'access-control-allow-origin': '*' };
+        if (/^\/amp\/v1\/catalog\/[a-z]{2}\/music-videos\//.test(url.pathname)) {
+          return route.fulfill({ json: { data: [{ id: '456', type: 'music-videos', attributes: { name: 'Subtitled MV', artistName: 'Artist', releaseDate: '2026-01-01', genreNames: ['Pop'], durationInMillis: 12000 } }] } });
+        }
+        if (url.pathname.startsWith('/amp/')) return route.fulfill({ status: 404, json: { errors: [] } });
+        if (url.pathname.startsWith('/parse/mv/')) return route.fulfill({ json: { code: 0, data: { masterBody: vttMaster, masterUrl: 'https://example.com/master.m3u8' } } });
+        if (url.hostname === 'example.com') {
+          if (url.pathname === '/en.m3u8') return route.fulfill({ headers: cors, contentType: 'application/vnd.apple.mpegurl', body: vttPlaylist('en') });
+          if (url.pathname === '/ja.m3u8') return route.fulfill({ headers: cors, contentType: 'application/vnd.apple.mpegurl', body: vttPlaylist('ja') });
+          if (url.pathname === '/en-0.webvtt') return route.fulfill({ headers: cors, contentType: 'text/vtt', body: vttSeg('Hello', '00:00:01.000', '00:00:03.000') });
+          if (url.pathname === '/en-1.webvtt') return route.fulfill({ headers: cors, contentType: 'text/vtt', body: vttSeg('World', '00:00:06.000', '00:00:08.000') });
+          if (url.pathname === '/ja-0.webvtt') return route.fulfill({ headers: cors, contentType: 'text/vtt', body: vttSeg('こんにちは', '00:00:01.000', '00:00:03.000') });
+          if (url.pathname === '/ja-1.webvtt') return route.fulfill({ headers: cors, contentType: 'text/vtt', body: vttSeg('こんにちは', '00:00:01.000', '00:00:03.000') + '\n00:00:06.000 --> 00:00:08.000\n世界\n' });
+          return route.fulfill({ status: 404, headers: cors, body: '' });
+        }
+        return asset(route, url);
+      });
+      const page = await context.newPage(), errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      await page.goto('http://am.test/https://music.apple.com/us/music-video/_/456');
+      await page.locator('#subtitle-group').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#subtitle-count').textContent(), '2');
+      assert.match(await page.locator('#subtitle-trigger').textContent(), /English/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.locator('#subtitle-trigger').click();
+      await page.locator('#subtitles .mv-option').nth(1).click();
+      assert.match(await page.locator('#subtitle-trigger').textContent(), /Japanese/);
+      assert(await page.locator('#download-subtitle').isEnabled());
+      await page.locator('#download-subtitle').click();
+      await page.locator('#save-subtitle').waitFor({ state: 'visible' });
+      assert.match(await page.locator('#save-subtitle').getAttribute('download'), /^Subtitled MV \(456\)\.ja\.vtt$/);
+      const vttText = await page.evaluate(async () => (await fetch(document.getElementById('save-subtitle').href)).text());
+      assert.match(vttText, /^WEBVTT/);
+      assert.equal((vttText.match(/こんにちは/g) || []).length, 1, 'duplicate cue should be removed');
+      assert.match(vttText, /世界/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(errors, []);
+      await context.close(); scenarios++;
+    }
+    console.log(`MV UI: ${scenarios} viewport/language/theme scenarios passed, including keyboard selection, audio recommendation, loading errors, post pages and WebVTT subtitles.`);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
