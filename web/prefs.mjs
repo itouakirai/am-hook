@@ -178,7 +178,7 @@ export const DEFAULTS = {
     // 自定义的降级顺序：{ 首选音质: [音质…] }，没有的首选音质用 DEFAULT_FALLBACK
     fallbackOrder: {},
     // ALAC：为缺少 END 标记的原样帧补上标记（AppleMusicDecrypt#136，见 crates/am-alac）
-    alacRepair: true,
+    alacRepair: false,
     // ALAC：下载时检测原样帧（alac-check.mjs），结果写入自定义标签 ----:com.apple.iTunes:<alacCheckTagName>
     alacCheckTag: false,
     alacCheckTagName: 'ALAC_CHECK',

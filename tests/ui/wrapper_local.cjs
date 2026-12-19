@@ -74,6 +74,7 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
     await page.locator('[data-picker="wrapper"]').click();
     await page.locator('.picker-option', { hasText: 'Local' }).click();
     const inputs = page.locator('.picker-input');
+    assert.deepEqual(await inputs.evaluateAll((nodes) => nodes.map((n) => n.value)), ['http://127.0.0.1:12340', '5', '5', ''], 'local wrapper defaults to rate=5 and concurrency=5');
     await inputs.nth(0).fill('ftp://wrapper.test');
     await page.locator('.picker-save').click();
     assert.match(await page.locator('.picker-result').textContent(), /http:\/\/ or https:\/\//);

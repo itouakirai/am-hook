@@ -37,8 +37,8 @@
   const DEFAULTS = {
     local: !SERVER,
     url: typeof HOST_DEFAULTS.url === 'string' && HOST_DEFAULTS.url ? HOST_DEFAULTS.url : 'http://127.0.0.1:12340',
-    rate: hostCount(HOST_DEFAULTS.rate, 24),
-    concurrency: hostCount(HOST_DEFAULTS.concurrency, 24),
+    rate: hostCount(HOST_DEFAULTS.rate, 5),
+    concurrency: hostCount(HOST_DEFAULTS.concurrency, 5),
     auth: '',
   };
   /** 部署方的提示（见 host.js），没有时为空 */

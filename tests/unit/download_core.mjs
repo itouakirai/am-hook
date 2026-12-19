@@ -8,7 +8,7 @@ import { formatPath, formatName, sanitize, fitFolder, fitFile, stripAlbumSuffix 
 import { pickMvVideo, pickMvAudio, mvQualityVars } from '../../web/mv/hls.mjs';
 // prefs.mjs 在加载时监听 storage 事件（其他标签页修改设置）；Node 中没有全局的 addEventListener
 globalThis.addEventListener ??= () => {};
-const { pickVariant, fallbackChain, DEFAULT_FALLBACK } = await import('../../web/prefs.mjs');
+const { DEFAULTS, pickVariant, fallbackChain, DEFAULT_FALLBACK } = await import('../../web/prefs.mjs');
 
 const enc = new TextEncoder();
 
@@ -239,6 +239,10 @@ const pick = (variants, o) => {
   const r = pickVariant(variants, options(o));
   return r && [r.variant.group_id, r.fallback];
 };
+
+test('DEFAULTS: ALAC END-tag repair is off by default for downloads', () => {
+  assert.equal(DEFAULTS.download.alacRepair, false);
+});
 
 test('pickVariant: preferred quality within the ALAC / Atmos / bitrate caps', () => {
   assert.deepEqual(pick(MASTER, {}), ['audio-alac-stereo-192000-24', false]);

@@ -60,6 +60,13 @@ const errorOf = (promise) => promise.then(() => assert.fail('expected an error')
 
 test.beforeEach(reset);
 
+test('本地模式默认值：rate 与 concurrency 均为 5', () => {
+  assert.equal(AmWrapper.DEFAULTS.rate, 5);
+  assert.equal(AmWrapper.DEFAULTS.concurrency, 5);
+  assert.equal(AmWrapper.settings.rate, 5);
+  assert.equal(AmWrapper.settings.concurrency, 5);
+});
+
 test('错误归类：429、msg 里的 rate limited / 429 视为限流并进入冷却；banned 不重试；其余原样', async () => {
   behavior = async () => limited(7);
   let err = await errorOf(AmWrapper.songMaster('1'));

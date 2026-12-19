@@ -116,6 +116,7 @@ async function openContext(browser, { width = 1280, height = 900, colorScheme = 
       assert.equal(await page.locator('#download').isVisible(), true);
       assert.match(await page.title(), /^下载 · 设置 · am-hook$/);
       assert.equal(await page.locator('#toc .set-toc-link[data-toc-for="naming"]').getAttribute('aria-current'), 'location');
+      assert.equal(await page.getByRole('switch', { name: '修复 ALAC 的 END 标记' }).isChecked(), false, 'alacRepair defaults to off');
       await page.selectOption('#quality select >> nth=0', 'aac');
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).download.codec), 'aac');
 
