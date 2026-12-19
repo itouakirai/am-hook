@@ -3,6 +3,7 @@
 import { downloads } from '../download/downloads.mjs';
 import { prefs, CODEC_GROUPS } from '../prefs.mjs';
 import { motionSources } from '../download/motion.mjs';
+import { prepareModal } from './dialog-shell.mjs';
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -32,6 +33,7 @@ export function openDownloadDialog({ kind, resource, tracks, country, navigate, 
 
   const dialog = el('dialog', { className: 'dl-dialog' });
   dialog.setAttribute('aria-labelledby', 'dl-dialog-title');
+  const shell = prepareModal(dialog, { lightDismiss: true });
 
   const codec = el('select', {}, ...CODEC_GROUPS.map(([group, list]) => el('optgroup', { label: t(`set.codecGroup.${group}`) },
     ...list.map((c) => el('option', { value: c, textContent: t(`set.codec.${c}`), selected: c === options.codec })))));
@@ -45,7 +47,7 @@ export function openDownloadDialog({ kind, resource, tracks, country, navigate, 
   });
   const motionHint = `${{ hevc: 'HEVC', avc: 'H.264' }[options.motionCodec]} · ≤ ${options.motionMax}p`;
   const settingsLink = el('a', { href: '/settings', textContent: t('dlc.changeSettings') });
-  settingsLink.addEventListener('click', (e) => { e.preventDefault(); dialog.close(); navigate('/settings'); });
+  settingsLink.addEventListener('click', (e) => { e.preventDefault(); void shell.close({ immediate: true }); navigate('/settings'); });
 
   const count = el('span', { className: 'dl-dialog-count' });
   const start = el('button', { type: 'button', className: 'dl-dialog-start' });
@@ -100,7 +102,7 @@ export function openDownloadDialog({ kind, resource, tracks, country, navigate, 
     });
   }
   const cancel = el('button', { type: 'button', className: 'dl-dialog-cancel', textContent: t('dlc.dialogCancel') });
-  cancel.addEventListener('click', () => dialog.close());
+  cancel.addEventListener('click', () => { void shell.close(); });
 
   start.addEventListener('click', async () => {
     start.disabled = true;
@@ -112,17 +114,19 @@ export function openDownloadDialog({ kind, resource, tracks, country, navigate, 
       codec: codec.value,
       motion: motionBoxes.filter(([, box]) => box.checked).map(([kind]) => kind),
     }).catch((err) => { toast(err.message || String(err)); return null; });
-    dialog.close();
+    void shell.close();
     if (job) toast(t('dlc.added', { name: a.name || '' }));
   });
 
   const src = art(cover, 112);
   dialog.append(
+    shell.grabber(),
     el('div', { className: 'dl-dialog-head' },
       src ? el('img', { className: 'dl-dialog-art', src, alt: '' }) : null,
       el('div', { className: 'dl-dialog-titles' },
         el('h2', { className: 'dl-dialog-title', id: 'dl-dialog-title', textContent: t(kind === 'album' ? 'dlc.dialogAlbum' : 'dlc.dialogPlaylist', { name: a.name || '' }) }),
-        el('p', { className: 'dl-dialog-sub', textContent: a.artistName || a.curatorName || '' }))),
+        el('p', { className: 'dl-dialog-sub', textContent: a.artistName || a.curatorName || '' })),
+      shell.closeButton(t('dlc.dialogCancel'))),
     el('div', { className: 'dl-dialog-opts' },
       el('span', { textContent: t('set.codec') }), codec,
       ...(motionBoxes.length ? [el('span', { textContent: t('dlc.motion') }),
@@ -131,7 +135,6 @@ export function openDownloadDialog({ kind, resource, tracks, country, navigate, 
     el('div', { className: 'dl-dialog-tools' }, count, all, none, mvToggle),
     el('ul', { className: 'dl-dialog-list' }, ...items),
     el('div', { className: 'dl-dialog-foot' }, cancel, start));
-  dialog.addEventListener('close', () => dialog.remove());
   document.body.append(dialog);
   sync();
   dialog.showModal();

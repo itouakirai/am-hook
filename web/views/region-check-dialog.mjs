@@ -10,6 +10,7 @@
 // 勾选「所有地区」才查其余约 170 个。
 // 结果按「完整 / 部分 / 其他版本 / 预售 / 不可用 / 出错」分组，情况相同的地区合在一行；本页会话内记住每张专辑最近一次的结果。
 import { artUrl } from '../amp.mjs';
+import { prepareModal, CHEVRON_ICON } from './dialog-shell.mjs';
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -142,14 +143,18 @@ export async function openRegionCheckDialog({ id, country, resource = null, trac
 
   const dialog = el('dialog', { className: 'dl-dialog rc-dialog' });
   dialog.setAttribute('aria-labelledby', 'rc-dialog-title');
+  const shell = prepareModal(dialog, { lightDismiss: true, onBeforeClose: stop });
   const art = el('img', { className: 'dl-dialog-art', alt: '' });
   const title = el('h2', { className: 'dl-dialog-title', id: 'rc-dialog-title' });
   const sub = el('p', { className: 'dl-dialog-sub' });
   const metaLine = el('p', { className: 'ac-head-meta' });
   const keyLine = el('div', { className: 'rc-key' });
   const summary = el('span', { className: 'dl-dialog-count', role: 'status' });
+  const progressFill = el('i');
+  const progressBar = el('div', { className: 'dlg-progress', hidden: true }, progressFill);
+  progressBar.setAttribute('aria-hidden', 'true');
   const body = el('div', { className: 'rc-body' });
-  const copy = el('button', { type: 'button', className: 'dl-dialog-cancel', textContent: t('ac.copy') });
+  const copy = el('button', { type: 'button', className: 'dl-dialog-cancel dl-dialog-util', textContent: t('ac.copy') });
   const close = el('button', { type: 'button', className: 'dl-dialog-cancel', textContent: t('ac.close') });
   const runBtn = el('button', { type: 'button', className: 'dl-dialog-start' });
   // 「所有地区」默认不勾选（不记住上次的选择）：约 170 个请求，逐个查要一两分钟
@@ -264,8 +269,12 @@ export async function openRegionCheckDialog({ id, country, resource = null, trac
     if (!count) return null;
     const others = SECTIONS.some((s) => s !== section && all[s].length) || section === 'none';
     const open = toggled.has(section) ? toggled.get(section) : !(count > COLLAPSE && others);
+    const dot = el('span', { className: 'rc-section-dot' });
+    dot.setAttribute('aria-hidden', 'true');
+    const chevron = el('span', { className: 'rc-section-chevron', innerHTML: CHEVRON_ICON });
+    chevron.setAttribute('aria-hidden', 'true');
     const details = el('details', { className: `rc-section is-${section}`, open },
-      el('summary', { className: 'rc-section-head' }, el('span', { textContent: sectionTitle(section, count) })),
+      el('summary', { className: 'rc-section-head' }, dot, el('span', { textContent: sectionTitle(section, count) }), chevron),
       ...list.map((g) => el('div', { className: 'rc-group' }, ...groupInfo(g), el('div', { className: 'rc-chips' }, ...g.ccs.map(chip)))));
     // 创建时设置 open 也会触发 toggle：只记下与默认不同的（用户点过的）状态
     details.addEventListener('toggle', () => { if (details.open !== open) toggled.set(section, details.open); });
@@ -334,6 +343,12 @@ export async function openRegionCheckDialog({ id, country, resource = null, trac
 
     runBtn.textContent = controller ? t('ac.stop') : done ? t('ac.rerun') : t('ac.start');
     allBox.disabled = !!controller;
+    progressBar.hidden = !controller;
+    if (controller) {
+      const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      progressFill.style.width = `${pct}%`;
+    }
+    shell.setLightDismiss(!controller);
     dialog.dataset.state = controller ? 'running' : run && run.finished ? 'done' : 'idle';
     copy.disabled = !done;
   }
@@ -393,11 +408,11 @@ export async function openRegionCheckDialog({ id, country, resource = null, trac
     return lines.join('\n');
   }
 
-  // 点地区标签或版本链接跳到对应的专辑页：先关闭对话框，跳转交给 app.mjs 的链接处理
-  body.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('a[href]') && !e.defaultPrevented) dialog.close(); });
-  keyLine.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('a[href]')) dialog.close(); });
+  // 点地区标签或版本链接跳到对应的专辑页：先立即关闭对话框，跳转交给 app.mjs 的链接处理
+  body.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('a[href]') && !e.defaultPrevented) void shell.close({ immediate: true }); });
+  keyLine.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('a[href]')) void shell.close({ immediate: true }); });
   runBtn.addEventListener('click', () => (controller ? stop() : start()));
-  close.addEventListener('click', () => dialog.close());
+  close.addEventListener('click', () => { void shell.close(); });
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(report());
@@ -408,16 +423,18 @@ export async function openRegionCheckDialog({ id, country, resource = null, trac
   });
 
   const help = el('p', { className: 'rc-help', textContent: t('rc.intro') });
-  dialog.append(
-    el('div', { className: 'dl-dialog-head' }, art, el('div', { className: 'dl-dialog-titles' }, title, sub, metaLine)),
+  const controls = el('div', { className: 'rc-controls' },
     help,
     el('div', { className: 'ac-options' },
-      el('label', { className: 'ac-option', title: t('rc.allHint') }, allBox, el('span', { textContent: t('rc.all', { n: everywhere.length }) }))),
+      el('label', { className: 'ac-option', title: t('rc.allHint') }, allBox, el('span', { textContent: t('rc.all', { n: everywhere.length }) }))));
+  dialog.append(
+    shell.grabber(),
+    el('div', { className: 'dl-dialog-head' }, art, el('div', { className: 'dl-dialog-titles' }, title, sub, metaLine), shell.closeButton(t('ac.close'))),
+    controls,
     keyLine,
-    el('div', { className: 'dl-dialog-tools' }, summary),
+    el('div', { className: 'dl-dialog-tools' }, summary, progressBar),
     body,
     el('div', { className: 'dl-dialog-foot' }, copy, close, runBtn));
-  dialog.addEventListener('close', () => { stop(); dialog.remove(); });
   document.body.append(dialog);
   renderNow();
   dialog.showModal();

@@ -13,9 +13,15 @@ const { t } = AmI18n;
 
 const mobile = matchMedia('(max-width: 483px)');
 const coarse = matchMedia('(pointer: coarse)');
-const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 12.5 4.2 4.2L18.5 8"/></svg>';
 const STAR = '<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>';
-const CHEVRON ='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+const CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+const SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16.2 16.2 4.3 4.3"/></svg>';
+const KIND_ICON = {
+  storefront: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5 5.6 4.8A1.2 1.2 0 0 1 6.7 4h10.6a1.2 1.2 0 0 1 1.1.8L20 9.5"/><path d="M4 9.5a2.67 2.67 0 0 0 5.33 0 2.67 2.67 0 0 0 5.34 0 2.67 2.67 0 0 0 5.33 0"/><path d="M5.5 12.5V19a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6.5"/><path d="M10 20v-4.5h4V20"/></svg>',
+  ampLang: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 11h10M4 16h6"/><path d="M19.5 14.5V5l-3 1"/><circle cx="17" cy="17" r="2.5"/></svg>',
+  wrapper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.5" width="16" height="6" rx="1.8"/><rect x="4" y="13.5" width="16" height="6" rx="1.8"/><path d="M7.5 7.5h.01M7.5 16.5h.01"/></svg>',
+};
 
 const displayNames = new Map();
 /** 按界面语言显示的地区 / 语言名（Intl.DisplayNames），取不到时用 fallback */
@@ -41,9 +47,11 @@ function el(tag, className, text) {
 
 /** checkStatus：app.mjs 的状态检查，返回 { ok, regions, error } */
 export function mountSettings({ picker, scrim, checkStatus }) {
+  const headIcon = picker.querySelector('.picker-head-icon');
   const title = picker.querySelector('.picker-title');
   const hint = picker.querySelector('.picker-hint');
   const body = picker.querySelector('.picker-body');
+  const grabber = picker.querySelector('.picker-grabber');
   /** 打开中的面板：{ kind, anchor, expanded, filter } */
   let open = null;
   let map = null;
@@ -73,7 +81,7 @@ export function mountSettings({ picker, scrim, checkStatus }) {
   }
 
   /* ---------- 面板内容 ---------- */
-  function option({ label, sub, checked, badge, onPick }) {
+  function option({ label, sub, checked, badge, badgeClass, onPick }) {
     const button = el('button', 'picker-option');
     button.type = 'button';
     button.setAttribute('role', 'radio');
@@ -84,7 +92,7 @@ export function mountSettings({ picker, scrim, checkStatus }) {
     const check = el('span', 'picker-check');
     check.innerHTML = checked ? CHECK : '';
     button.append(check, text);
-    if (badge) button.append(el('span', 'picker-badge', badge));
+    if (badge) button.append(el('span', `picker-badge${badgeClass ? ` ${badgeClass}` : ''}`, badge));
     button.addEventListener('click', onPick);
     return button;
   }
@@ -208,6 +216,8 @@ export function mountSettings({ picker, scrim, checkStatus }) {
           if (loaded) { map = loaded; renderValues(); render(); } else body.querySelector('.picker-state')?.replaceWith(state(t('settings.failed'), true));
         });
       } else {
+        const search = el('div', 'picker-search');
+        search.innerHTML = SEARCH;
         const filter = el('input', 'picker-filter');
         filter.type = 'search';
         filter.placeholder = t('settings.filter');
@@ -215,13 +225,14 @@ export function mountSettings({ picker, scrim, checkStatus }) {
         filter.autocomplete = 'off';
         filter.spellcheck = false;
         filter.value = open.filter;
+        search.append(filter);
         const holder = el('div', 'picker-more-list');
         holder.append(moreList());
         filter.addEventListener('input', () => {
           open.filter = filter.value;
           holder.replaceChildren(moreList());
         });
-        parts.push(filter, holder);
+        parts.push(search, holder);
       }
     }
     body.replaceChildren(...parts);
@@ -250,6 +261,7 @@ export function mountSettings({ picker, scrim, checkStatus }) {
       sub: tag,
       checked: tag === current,
       badge: tag === sf.default ? t('settings.default') : null,
+      badgeClass: tag === sf.default ? 'is-default' : '',
       onPick: () => { void AmI18n.setAmpLang(cc, tag); close(true); },
     }))));
   }
@@ -317,10 +329,15 @@ export function mountSettings({ picker, scrim, checkStatus }) {
     const form = el('form', 'picker-form');
     form.noValidate = true;
     if (AmWrapper.hint) form.append(hostHint(AmWrapper.hint));
-    form.append(
-      field(t('wrapper.url'), input('url', 'url', { placeholder: AmWrapper.DEFAULTS.url })),
+    const limits = el('div', 'picker-field-grid');
+    limits.append(
       field(t('wrapper.rate'), input('number', 'rate', { min: 0, step: 1, inputMode: 'numeric' }), t('wrapper.zero')),
       field(t('wrapper.concurrency'), input('number', 'concurrency', { min: 0, step: 1, inputMode: 'numeric' }), t('wrapper.zero')),
+    );
+    // 保持 .picker-input 的 DOM 顺序为 [url, rate, concurrency, auth]
+    form.append(
+      field(t('wrapper.url'), input('url', 'url', { placeholder: AmWrapper.DEFAULTS.url })),
+      limits,
       field('Authorization', input('password', 'auth', { placeholder: t('wrapper.authPlaceholder') }), t('wrapper.authSub')),
       el('p', 'picker-note', t('wrapper.cors')),
     );
@@ -331,7 +348,15 @@ export function mountSettings({ picker, scrim, checkStatus }) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const current = open;
-      const report = (text, className = '') => { current.result = { text, className }; if (open === current) render(); };
+      const report = (text, className = '') => {
+        current.result = { text, className };
+        if (open !== current) return;
+        const hadFocus = picker.contains(document.activeElement);
+        render();
+        if (hadFocus && !picker.contains(document.activeElement)) {
+          body.querySelector('.picker-save')?.focus({ preventScroll: true });
+        }
+      };
       try {
         AmWrapper.save({ ...draft, local: true });
       } catch (error) {
@@ -348,6 +373,7 @@ export function mountSettings({ picker, scrim, checkStatus }) {
 
   function render() {
     if (!open) return;
+    if (headIcon) headIcon.innerHTML = KIND_ICON[open.kind] || '';
     const seq = ++renderSeq;
     if (open.kind === 'storefront') renderStorefront();
     else if (open.kind === 'wrapper') renderWrapper();
@@ -357,21 +383,33 @@ export function mountSettings({ picker, scrim, checkStatus }) {
   /* ---------- 打开 / 关闭与位置 ---------- */
   function place() {
     if (!open) return;
-    picker.classList.toggle('is-sheet', mobile.matches);
-    for (const prop of ['left', 'top', 'bottom', 'width', 'max-height']) picker.style.removeProperty(prop);
-    if (mobile.matches) return;
+    const isSheet = mobile.matches;
+    picker.classList.toggle('is-sheet', isSheet);
+    if (isSheet) {
+      picker.setAttribute('aria-modal', 'true');
+      delete picker.dataset.side;
+    } else {
+      picker.removeAttribute('aria-modal');
+    }
+    for (const prop of ['left', 'top', 'bottom', 'width', 'max-height', 'transform']) picker.style.removeProperty(prop);
+    if (isSheet) return;
     const rect = open.anchor.getBoundingClientRect();
-    const width = Math.min(Math.max(rect.width, 300), innerWidth - 16);
+    const targetWidth = open.kind === 'wrapper' ? 390 : 340;
+    const width = Math.min(targetWidth, innerWidth - 16);
     const above = rect.top - 16;
     const below = innerHeight - rect.bottom - 16;
     // 按钮随页面滚出了屏幕
     if (Math.max(above, below) < 120) { close(false); return; }
     picker.style.width = `${width}px`;
-    picker.style.left = `${Math.min(Math.max(rect.left, 8), innerWidth - width - 8)}px`;
+    // 触发区域明显宽于面板（如设置页整行按钮）时右对齐到当前值与箭头一侧
+    const left = rect.width > width + 80 ? rect.right - width : rect.left;
+    picker.style.left = `${Math.min(Math.max(left, 8), innerWidth - width - 8)}px`;
     if (below >= above) {
+      picker.dataset.side = 'bottom';
       picker.style.top = `${rect.bottom + 8}px`;
       picker.style.maxHeight = `${below}px`;
     } else {
+      picker.dataset.side = 'top';
       picker.style.bottom = `${innerHeight - rect.top + 8}px`;
       picker.style.maxHeight = `${above}px`;
     }
@@ -396,9 +434,59 @@ export function mountSettings({ picker, scrim, checkStatus }) {
     open = null;
     renderSeq++;
     picker.hidden = true;
+    picker.classList.remove('is-dragging');
+    picker.style.removeProperty('transform');
+    picker.removeAttribute('aria-modal');
     scrim.hidden = true;
     anchor.setAttribute('aria-expanded', 'false');
     if (focusAnchor && anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+
+  // 单选组方向键导航（ArrowUp / ArrowDown / Home / End）
+  body.addEventListener('keydown', (event) => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !active.classList.contains('picker-option')) return;
+    const groupEl = active.closest('[role="radiogroup"]');
+    if (!groupEl) return;
+    const options = [...groupEl.querySelectorAll('.picker-option')];
+    const index = options.indexOf(active);
+    if (index < 0 || options.length < 2) return;
+    let next = -1;
+    if (event.key === 'ArrowDown') next = (index + 1) % options.length;
+    else if (event.key === 'ArrowUp') next = (index - 1 + options.length) % options.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = options.length - 1;
+    else return;
+    event.preventDefault();
+    options[next].focus({ preventScroll: true });
+    options[next].scrollIntoView({ block: 'nearest' });
+  });
+
+  // 手机底部面板：拖动把手下滑关闭
+  if (grabber) {
+    let drag = null;
+    grabber.addEventListener('pointerdown', (event) => {
+      if (!open || !picker.classList.contains('is-sheet') || event.button !== 0) return;
+      grabber.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, startY: event.clientY, startAt: performance.now(), dy: 0 };
+      picker.classList.add('is-dragging');
+    });
+    grabber.addEventListener('pointermove', (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      drag.dy = Math.max(0, event.clientY - drag.startY);
+      picker.style.transform = `translateY(${drag.dy}px)`;
+    });
+    const endDrag = (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const elapsed = Math.max(1, performance.now() - drag.startAt);
+      const shouldClose = drag.dy > 80 || (drag.dy > 32 && drag.dy / elapsed > 0.45);
+      drag = null;
+      picker.classList.remove('is-dragging');
+      picker.style.removeProperty('transform');
+      if (shouldClose) close(false);
+    };
+    grabber.addEventListener('pointerup', endDrag);
+    grabber.addEventListener('pointercancel', endDrag);
   }
 
   document.addEventListener('click', (event) => {
@@ -409,9 +497,10 @@ export function mountSettings({ picker, scrim, checkStatus }) {
   });
   scrim.addEventListener('click', () => close(false));
   picker.querySelector('.picker-close').addEventListener('click', () => close(true));
-  // Esc 只关闭面板，不再传给导航菜单
-  picker.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
+  // Esc 只关闭面板，不再传给导航菜单；监听 document 以防内部重绘或点到空白处后焦点落回 body
+  document.addEventListener('keydown', (event) => {
+    if (!open || event.key !== 'Escape') return;
+    if (document.querySelector('dialog[open]')) return;
     event.stopPropagation();
     close(true);
   });

@@ -227,6 +227,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("views/actions.mjs"),
     asset!("views/artwork-menu.mjs"),
     asset!("views/detail-header.mjs"),
+    asset!("views/dialog-shell.mjs"),
     asset!("views/library-ui.mjs"),
     asset!("views/download-dialog.mjs"),
     asset!("views/alac-check-dialog.mjs"),

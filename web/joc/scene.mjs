@@ -13,6 +13,7 @@
  * 坐标：ADM 方向（+X 右、+Y 前、+Z 上），单位米；对象位于 ADM 位置 × 2.19 m（渲染器 mid 档的距离），听者站在原点 + 站位。
  */
 import { BUDS_SERVICES, GalaxyBudsTracker } from './galaxy-buds.mjs';
+import { prepareModal, CHEVRON_ICON } from '../views/dialog-shell.mjs';
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -659,8 +660,16 @@ class SpatialScene {
     const dialog = document.createElement('dialog');
     dialog.className = 'joc-tracker-dialog';
     dialog.setAttribute('aria-labelledby', 'joc-tracker-title');
-    const title = el('h3', '', t('scene.trackerPick'));
+    const shell = prepareModal(dialog, {
+      lightDismiss: true,
+      onBeforeClose: () => {
+        this.trackerDialog = null;
+        if (!this.closed) this.budsButton.focus();
+      },
+    });
+    const title = el('h2', '', t('scene.trackerPick'));
     title.id = 'joc-tracker-title';
+    const head = el('div', 'joc-tracker-head', title, shell.closeButton(t('scene.close')));
     const list = el('div', 'joc-tracker-list');
     const choices = [
       { name: t('scene.trackerBuds2'), detail: t('scene.trackerBuds2Detail'), service: BUDS_SERVICES[0] },
@@ -668,24 +677,23 @@ class SpatialScene {
     ];
     for (const choice of choices) {
       const item = button('joc-tracker-option', '');
-      item.append(el('span', '', choice.name), el('small', '', choice.detail));
+      const text = el('span', 'joc-tracker-option-text', el('span', 'joc-tracker-option-name', choice.name), el('small', '', choice.detail));
+      item.append(text);
+      item.insertAdjacentHTML('beforeend', CHEVRON_ICON);
       item.addEventListener('click', () => {
-        dialog.close();
+        // 先同步关闭对话框再触发 requestPort，保留用户激活
+        void shell.close({ immediate: true });
         this.toggleBuds(choice.service);
       });
       list.append(item);
     }
     const hint = el('p', 'joc-tracker-hint', t('scene.trackerHint'));
+    const body = el('div', 'joc-tracker-body', list, hint);
     const cancel = button('joc-scene-action', t('scene.close'));
-    cancel.addEventListener('click', () => dialog.close());
-    dialog.append(title, list, hint, cancel);
+    cancel.addEventListener('click', () => { void shell.close(); });
+    const foot = el('div', 'joc-tracker-foot', cancel);
+    dialog.append(head, body, foot);
     dialog.addEventListener('keydown', (event) => event.stopPropagation());
-    dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      this.trackerDialog = null;
-      if (!this.closed) this.budsButton.focus();
-    }, { once: true });
     this.root.append(dialog);
     this.trackerDialog = dialog;
     dialog.showModal();

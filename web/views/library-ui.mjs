@@ -1,6 +1,7 @@
 // 资料库的界面部件（导航与各页面共用）：对话框、歌单封面拼图、「添加到歌单」菜单、新建 / 编辑 / 删除歌单、导入与导出。
 // 数据的读写见 /assets/library.mjs。
 import * as library from '/assets/library.mjs';
+import { prepareModal } from './dialog-shell.mjs';
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -46,16 +47,38 @@ export function openDialog({ title, message = '', fields = [], buttons }) {
     const dialog = el('dialog', { className: 'lib-dialog' });
     const form = el('form', { className: 'lib-dialog-form', method: 'dialog' });
     const titleId = `lib-dialog-${Date.now().toString(36)}`;
-    form.append(el('h2', { className: 'lib-dialog-title', id: titleId, textContent: title }));
     dialog.setAttribute('aria-labelledby', titleId);
-    if (message) form.append(el('p', { className: 'lib-dialog-message', textContent: message }));
+
+    let done = false;
+    let resolved = false;
+    let pendingResult = null;
+    const shell = prepareModal(dialog, {
+      lightDismiss: true,
+      onAfterClose: () => {
+        if (resolved) return;
+        resolved = true;
+        resolve(pendingResult);
+      },
+    });
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      pendingResult = result;
+      void shell.close();
+    };
+
+    const head = el('div', { className: 'lib-dialog-head' },
+      el('h2', { className: 'lib-dialog-title', id: titleId, textContent: title }),
+      shell.closeButton(t('library.cancel')));
+    const body = el('div', { className: 'lib-dialog-body' });
+    if (message) body.append(el('p', { className: 'lib-dialog-message', textContent: message }));
     const inputs = fields.map((field) => {
       const input = el(field.multiline ? 'textarea' : 'input', {
         className: 'lib-dialog-input', name: field.name, value: field.value || '', placeholder: field.placeholder || '',
         maxLength: field.maxLength || (field.multiline ? 4000 : 200), autocomplete: 'off',
       });
       if (field.multiline) input.rows = 4;
-      form.append(el('label', { className: 'lib-dialog-field' }, el('span', { className: 'lib-dialog-label', textContent: field.label }), input));
+      body.append(el('label', { className: 'lib-dialog-field' }, el('span', { className: 'lib-dialog-label', textContent: field.label }), input));
       return input;
     });
     // 按钮的 DOM 顺序：默认按钮在前（回车提交的是第一个提交按钮），样式上反向排列
@@ -68,37 +91,15 @@ export function openDialog({ title, message = '', fields = [], buttons }) {
     }
     const cancel = el('button', { type: 'button', className: 'lib-dialog-btn', textContent: t('library.cancel') });
     actions.append(cancel);
-    form.append(actions);
+    form.append(head, body, actions);
     dialog.append(form);
 
-    let done = false;
-    const finish = (result) => {
-      if (done) return;
-      done = true;
-      if (dialog.open) dialog.close();
-      dialog.remove();
-      resolve(result);
-    };
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       const values = Object.fromEntries(inputs.map((input) => [input.name, input.value]));
       finish({ action: (event.submitter && event.submitter.value) || buttons[0].value, values });
     });
     cancel.addEventListener('click', () => finish(null));
-    dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(null); });
-    dialog.addEventListener('close', () => finish(null));
-    // 点击遮罩（对话框外）取消：支持 closedby 的浏览器交给它（触发 cancel，见上）；否则自己判断，
-    // 并要求按下也在遮罩上——在输入框里拖选文字、松开在对话框外时不算点击遮罩，输入的内容不丢
-    if ('closedBy' in HTMLDialogElement.prototype) dialog.setAttribute('closedby', 'any');
-    else {
-      let downOnBackdrop = false;
-      const outside = (event) => {
-        const r = dialog.getBoundingClientRect();
-        return event.target === dialog && (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom);
-      };
-      dialog.addEventListener('pointerdown', (event) => { downOnBackdrop = outside(event); });
-      dialog.addEventListener('click', (event) => { if (downOnBackdrop && outside(event)) finish(null); });
-    }
     document.body.append(dialog);
     dialog.showModal();
     // 删除、清空这类确认框把焦点放在「取消」上，免得一按回车就执行

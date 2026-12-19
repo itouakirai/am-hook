@@ -177,14 +177,18 @@
     </div>
   </nav>
 
-  <!-- 主地区 / 曲库语言的选择面板（pickers.mjs）：放在导航外面，导航的 backdrop-filter 会限制 fixed 定位 -->
+  <!-- 主地区 / 曲库语言 / wrapper-lite 的选择面板（pickers.mjs）：放在导航外面，导航的 backdrop-filter 会限制 fixed 定位 -->
   <button class="picker-scrim" id="picker-scrim" type="button" tabindex="-1" aria-hidden="true" hidden></button>
   <section class="picker" id="picker" role="dialog" aria-labelledby="picker-title" hidden>
+    <div class="picker-grabber" aria-hidden="true"><span></span></div>
     <header class="picker-head">
-      <h2 class="picker-title" id="picker-title"></h2>
-      <button class="picker-close" type="button" data-i18n-attr="aria-label=settings.close,title=settings.close">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
+      <div class="picker-head-row">
+        <span class="picker-head-icon" aria-hidden="true"></span>
+        <h2 class="picker-title" id="picker-title"></h2>
+        <button class="dlg-close picker-close" type="button" data-i18n-attr="aria-label=settings.close,title=settings.close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
       <p class="picker-hint"></p>
     </header>
     <div class="picker-body"></div>
@@ -248,6 +252,7 @@
   <!-- 下载中心（download/center.mjs）：与播放条一样常驻，位于播放条上方；点击展开各下载任务的列表 -->
   <section class="dl-dock" id="downloads" data-i18n-attr="aria-label=dlc.title" hidden>
     <div class="dl-panel" id="downloads-panel" role="dialog" data-i18n-attr="aria-label=dlc.title" hidden>
+      <div class="dl-panel-grabber" aria-hidden="true"><span></span></div>
       <header class="dl-panel-head">
         <h2 class="dl-panel-title" data-i18n="dlc.title"></h2>
         <a class="dl-settings" href="/settings" data-i18n="dlc.settings"></a>

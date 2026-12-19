@@ -178,7 +178,7 @@ async function makePage(browser) {
       await page.locator('.ac-dialog[open]').waitFor();
       assert.ok(assets.includes('/assets/download/downloads.css'), 'ALAC dialog loads downloads.css');
       const acStyle = await page.locator('.ac-dialog').evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, width: Math.round(el.getBoundingClientRect().width) }));
-      assert.deepEqual(acStyle, { radius: '16px', width: 720 });
+      assert.deepEqual(acStyle, { radius: '18px', width: 720 });
       await page.keyboard.press('Escape');
       await page.locator('.ac-dialog').waitFor({ state: 'detached' });
 

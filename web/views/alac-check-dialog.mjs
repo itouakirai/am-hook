@@ -3,6 +3,7 @@
 // extendedAssetUrls.enhancedHls）可能是不同的打包，音质也可能更高；两边最高音质 ALAC 的 media m3u8 相同时只检测一次。
 // 结果逐行显示，单击一行展开详情（各来源的原样帧列表、打包信息、第一个分段的实际位深与频谱），可复制文字报告。关闭对话框即停止检测。
 import { checkSources, compareAlac, createAnalyzer, createLimiter, interpretAnalysis, DEFECTS } from '../alac-check.mjs';
+import { prepareModal, CHEVRON_ICON } from './dialog-shell.mjs';
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -187,6 +188,7 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
 
   const dialog = el('dialog', { className: `dl-dialog ac-dialog${single ? ' is-single' : ''}` });
   dialog.setAttribute('aria-labelledby', 'ac-dialog-title');
+  const shell = prepareModal(dialog, { lightDismiss: true, onBeforeClose: stop });
 
   function remembered(key, fallback) {
     try { const v = localStorage.getItem(key); return v === null ? fallback : v === '1'; } catch { return fallback; }
@@ -204,10 +206,13 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
 
   const metaLine = el('p', { className: 'ac-head-meta' });
   const summary = el('span', { className: 'dl-dialog-count', role: 'status' });
+  const progressFill = el('i');
+  const progressBar = el('div', { className: 'dlg-progress', hidden: true }, progressFill);
+  progressBar.setAttribute('aria-hidden', 'true');
   const all = el('button', { type: 'button', textContent: t('set.all') });
   const none = el('button', { type: 'button', textContent: t('set.none') });
   const list = el('ul', { className: 'dl-dialog-list ac-list' });
-  const copy = el('button', { type: 'button', className: 'dl-dialog-cancel', textContent: t('ac.copy') });
+  const copy = el('button', { type: 'button', className: 'dl-dialog-cancel dl-dialog-util', textContent: t('ac.copy') });
   const runBtn = el('button', { type: 'button', className: 'dl-dialog-start' });
   const close = el('button', { type: 'button', className: 'dl-dialog-cancel', textContent: t('ac.close') });
 
@@ -283,13 +288,14 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
     parts.push(el('p', { className: 'ac-meta', title: [info.software, fileName(stream.variant.url)].filter(Boolean).join('\n') },
       [t('ac.packaged', { date: dateTime(info.created) || '—' }), t('ac.stats', { frames: r.frames, escapes: r.escapes.length, size: size(r.bytes) })].join(' · ')));
     if (r.escapes.length) {
-      parts.push(el('table', { className: 'ac-frames' },
-        el('thead', {}, el('tr', {}, ...['ac.colFrame', 'ac.colTime', 'ac.colVerdict', 'ac.colTail'].map((key) => el('th', { textContent: t(key) })))),
-        el('tbody', {}, ...r.escapes.map((e) => el('tr', { className: DEFECTS.has(e.verdict) ? 'is-bad' : '' },
-          el('td', { textContent: `#${e.frame}` }),
-          el('td', { textContent: clock(e.time) }),
-          el('td', { textContent: t(`ac.verdict.${e.verdict}`), title: t(`ac.verdictHint.${e.verdict}`) }),
-          el('td', { className: 'ac-hex', textContent: e.tail }))))));
+      parts.push(el('div', { className: 'ac-frames-wrap' },
+        el('table', { className: 'ac-frames' },
+          el('thead', {}, el('tr', {}, ...['ac.colFrame', 'ac.colTime', 'ac.colVerdict', 'ac.colTail'].map((key) => el('th', { textContent: t(key) })))),
+          el('tbody', {}, ...r.escapes.map((e) => el('tr', { className: DEFECTS.has(e.verdict) ? 'is-bad' : '' },
+            el('td', { textContent: `#${e.frame}` }),
+            el('td', { textContent: clock(e.time) }),
+            el('td', { textContent: t(`ac.verdict.${e.verdict}`), title: t(`ac.verdictHint.${e.verdict}`) }),
+            el('td', { className: 'ac-hex', textContent: e.tail })))))));
     }
     if (r.analysis) {
       const { bits, band, verdict } = analysisLines(r.analysis);
@@ -335,6 +341,8 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
       box.addEventListener('change', () => { item.selected = box.checked; sync(); });
     }
     const num = kind === 'playlist' ? item.index + 1 : ra.trackNumber || '';
+    const chevron = el('span', { className: 'ac-chevron', innerHTML: CHEVRON_ICON, hidden: !expandable });
+    chevron.setAttribute('aria-hidden', 'true');
     const head = el('button', { type: 'button', className: 'ac-item', disabled: !expandable },
       el('span', { className: 'dl-dialog-num', textContent: String(num) }),
       el('span', { className: 'dl-dialog-name' }, ra.name || item.track.id,
@@ -343,10 +351,11 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
       el('span', { className: 'ac-tail' },
         ...flags(item).map((f) => el('span', { className: `ac-flag${f.kind ? ` is-${f.kind}` : ''}`, textContent: f.text, title: f.title || f.text })),
         el('span', { className: 'ac-format', textContent: best ? shortFormat(best.variant) : '', title: best ? variantFormat(best.variant) : '' }),
-        el('span', { className: `ac-status is-${s.kind}`, textContent: s.text, title: s.title || '' })));
+        el('span', { className: `ac-status is-${s.kind}`, textContent: s.text, title: s.title || '' })),
+      chevron);
     head.setAttribute('aria-expanded', String(item.open && expandable));
     head.addEventListener('click', () => { item.open = !item.open; update(item); });
-    return el('li', { className: 'ac-row' }, el('div', { className: 'ac-line' }, box, head), item.open && expandable ? detail(item) : null);
+    return el('li', { className: `ac-row${item.open && expandable ? ' is-open' : ''}` }, el('div', { className: 'ac-line' }, box, head), item.open && expandable ? detail(item) : null);
   }
 
   function update(item) {
@@ -383,6 +392,12 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
     all.disabled = none.disabled = !!controller;
     analyzeBox.disabled = wrapperBox.disabled = !!controller;
     copy.disabled = !done.length;
+    progressBar.hidden = !controller;
+    if (controller) {
+      const pct = checked.length ? Math.min(100, Math.round((done.length / checked.length) * 100)) : 0;
+      progressFill.style.width = `${pct}%`;
+    }
+    shell.setLightDismiss(!controller);
     metaLine.textContent = headMeta();
   }
 
@@ -502,7 +517,7 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
   }
 
   runBtn.addEventListener('click', () => (controller ? stop() : start()));
-  close.addEventListener('click', () => dialog.close());
+  close.addEventListener('click', () => { void shell.close(); });
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(report());
@@ -534,12 +549,14 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
   const cover = (a.editorialArtwork && a.editorialArtwork.staticDetailSquare) || a.artwork;
   const src = art(cover, 112);
   dialog.append(...[
+    shell.grabber(),
     el('div', { className: 'dl-dialog-head' },
       src ? el('img', { className: 'dl-dialog-art', src, alt: '' }) : null,
       el('div', { className: 'dl-dialog-titles' },
         el('h2', { className: 'dl-dialog-title', id: 'ac-dialog-title', textContent: t('ac.title', { name: a.name || '' }) }),
         el('p', { className: 'dl-dialog-sub', textContent: a.artistName || a.curatorName || '' }),
-        metaLine)),
+        metaLine),
+      shell.closeButton(t('ac.close'))),
     // 两个选项一行短标签；原理与选项的说明收进「说明」
     el('div', { className: 'ac-options' },
       el('label', { className: 'ac-option', title: t('ac.wrapperOption') }, wrapperBox, el('span', { textContent: t('ac.wrapperShort') })),
@@ -547,10 +564,9 @@ export function openAlacCheckDialog({ kind = 'album', id, country, resource, tra
       helpBtn),
     help,
     // 只有一首时结论就在那一行上，不需要这一栏
-    single ? null : el('div', { className: 'dl-dialog-tools' }, summary, all, none),
+    single ? null : el('div', { className: 'dl-dialog-tools' }, summary, all, none, progressBar),
     list,
     el('div', { className: 'dl-dialog-foot' }, copy, close, runBtn)].filter(Boolean));
-  dialog.addEventListener('close', () => { stop(); dialog.remove(); });
   document.body.append(dialog);
   sync();
   dialog.showModal();
