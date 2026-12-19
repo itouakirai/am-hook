@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>am-hook</title>
   <link rel="icon" href="/assets/icons/icon.svg" type="image/svg+xml">
-  <link rel="manifest" href="/assets/manifest.webmanifest">
+  <!-- 同源下 manifest 默认不带 Cookie；加 use-credentials 以通过 Cloudflare 质询 / Access 等鉴权层 -->
+  <link rel="manifest" href="/assets/manifest.webmanifest" crossorigin="use-credentials">
   <link rel="apple-touch-icon" href="/assets/icons/icon-192.png">
   <!-- 安装为应用时窗口标题栏的颜色，与 app.css 的 --bg 相同 -->
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
