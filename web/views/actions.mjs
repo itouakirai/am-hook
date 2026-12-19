@@ -34,6 +34,9 @@ export const ICON = {
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l3-7 4.5 14L17 9l1.5 3H22"/></svg>',
   // 区域检测（region-check-dialog.mjs）：地球
   globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></svg>',
+  // 插播 / 最后播放：取自 music.apple.com 的 PlayNextIcon (FPe) / PlayLaterIcon (UPe)
+  playNext: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.765 2.567a.776.776 0 0 1-.783-.784c0-.438.344-.783.783-.783h5.452c.438 0 .783.345.783.783a.776.776 0 0 1-.783.784H9.765zM5.285 6.43c-.533.428-1.233.167-1.233-.533v-.752H2.527c-.23 0-.334.126-.334.334V6.62c0 .783-.397 1.274-1.096 1.274-.7 0-1.097-.49-1.097-1.274v-1.42c0-1.4.982-2.246 2.381-2.246h1.671V2.18c0-.73.68-.992 1.233-.543l2.329 1.89a.636.636 0 0 1 0 1.024l-2.33 1.88zm4.48.428a.776.776 0 0 1-.783-.783c0-.439.344-.784.783-.784h5.452c.438 0 .783.345.783.784a.776.776 0 0 1-.783.783H9.765zM.783 11.151A.776.776 0 0 1 0 10.368c0-.438.345-.783.783-.783h14.434c.438 0 .783.345.783.783a.776.776 0 0 1-.783.783H.783zm0 4.293A.776.776 0 0 1 0 14.66c0-.44.345-.784.783-.784h14.434c.438 0 .783.345.783.784a.776.776 0 0 1-.783.783H.783z"/></svg>',
+  playLast: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M.783 1h14.434c.438 0 .783.345.783.783a.776.776 0 0 1-.783.784H.783A.776.776 0 0 1 0 1.783C0 1.345.345 1 .783 1zm0 4.292h14.434c.438 0 .783.345.783.784a.776.776 0 0 1-.783.783H.783A.776.776 0 0 1 0 6.076c0-.439.345-.784.783-.784zm4.502 4.721l2.329 1.88a.636.636 0 0 1 0 1.023l-2.33 1.89c-.553.45-1.232.189-1.232-.542v-.773h-1.67C.981 13.49 0 12.645 0 11.245v-1.42c0-.783.397-1.274 1.097-1.274s1.096.49 1.096 1.274v1.138c0 .21.105.335.334.335h1.525v-.752c0-.7.7-.961 1.233-.533zm4.48-.428h5.452c.438 0 .783.345.783.783a.776.776 0 0 1-.783.783H9.765a.776.776 0 0 1-.783-.783c0-.438.344-.783.783-.783zm0 4.292h5.452c.438 0 .783.345.783.784a.776.776 0 0 1-.783.783H9.765a.776.776 0 0 1-.783-.783c0-.44.344-.784.783-.784z"/></svg>',
 };
 
 /** 打开「区域检测」对话框（只在需要时加载），options 见 openRegionCheckDialog */
@@ -65,7 +68,8 @@ function checkSong(target, toast) {
 
 /** 详情页头部「更多」菜单（createActions 的 headerMenu）的条目顺序，组间加分隔线；各页面只列出自己有的条目 */
 const HEADER_MENU = [
-  ['download', 'regions', 'favorite','library', 'addToPlaylist', 'about', 'edit', 'moveToFolder', 'duplicate', 'saveAsPlaylist', 'export'],
+  ['playNext', 'playLast'],
+  ['download', 'regions', 'favorite', 'library', 'addToPlaylist', 'about', 'edit', 'moveToFolder', 'duplicate', 'saveAsPlaylist', 'export'],
   ['copySite', 'copyApple'],
 ];
 
@@ -275,6 +279,37 @@ async function fetchCollection(target) {
   return { country, resource: res, tracks: list };
 }
 
+/** 队列条目 → 歌曲目标（供待播清单行菜单复用插播、最后播放、下载、喜爱、资料库、复制链接等操作） */
+export function entryTarget(entry) {
+  const href = entry.href || '';
+  const albumHref = entry.albumHref || '';
+  return {
+    kind: 'song',
+    href,
+    apple: href.startsWith('/https://') ? href.slice(1) : '',
+    name: entry.name || '',
+    country: entry.country || 'us',
+    albumHref,
+    getEntries: () => [entry],
+    track: {
+      kind: 'song',
+      id: entry.track,
+      country: entry.country || 'us',
+      name: entry.name || '',
+      artist: entry.artist || '',
+      artists: entry.artists || [],
+      album: entry.album || '',
+      albumId: (albumHref.match(/\/(\d+)$/) || [])[1] || '',
+      albumHref,
+      href,
+      artwork: (entry.artwork || '').replace(/\/\d+x\d+(\w*)\.(jpg|png|webp)$/, '/{w}x{h}$1.$2'),
+      bgColor: '',
+      duration: entry.duration || 0,
+      explicit: false,
+    },
+  };
+}
+
 /** 专辑 / 歌单的全部歌曲，MV 与无法播放的曲目跳过 */
 async function collectionEntries(target) {
   const c = await fetchCollection(target);
@@ -285,6 +320,35 @@ async function collectionEntries(target) {
     ? { album: a.name, artwork: (a.editorialArtwork && a.editorialArtwork.staticDetailSquare) || a.artwork }
     : { album: a.name, albumHref: pagePath(res, c.country), artwork: a.artwork };
   return c.tracks.filter((track) => track.type === 'songs' && playable(track)).map((track) => songEntry(track, c.country, context));
+}
+
+/** 能否插播 / 最后播放（与 music.apple.com 的 Cf 排除名单一致：艺人、电台、MV 等不支持入队） */
+function queueable(target) {
+  if (!target) return false;
+  if (target.kind === 'song') {
+    return !!(target.getEntries || (target.resource && playable(target.resource)) || target.track);
+  }
+  if (target.kind === 'album' || target.kind === 'playlist') {
+    return !!(target.href || target.collection);
+  }
+  if (target.kind === 'library-playlist') {
+    return !!(target.getEntries || target.getTracks);
+  }
+  return false;
+}
+
+/** 取得目标对应的播放队列条目列表 */
+async function targetQueueEntries(target) {
+  if (target.getEntries) return await target.getEntries();
+  if (target.kind === 'song') {
+    return [target.resource ? songEntry(target.resource, target.country, target.context) : library.entryOf(target.track)];
+  }
+  if (target.kind === 'library-playlist') {
+    const tracks = target.getTracks ? await target.getTracks() : [];
+    return tracks.filter((track) => track.kind === 'song').map(library.entryOf);
+  }
+  if (target.kind === 'album' || target.kind === 'playlist') return await collectionEntries(target);
+  return [];
 }
 
 /** 专辑 / 歌单中可以加入资料库、歌单的曲目快照（歌曲与 MV，尚未发行的跳过） */
@@ -423,7 +487,7 @@ function closeMenu(focusTrigger) {
   if (!menu.point) menu.trigger.setAttribute('aria-expanded', 'false');
   menu.point = null;
   menu.token++;
-  menu.trigger.closest('.card-wrap, .row-wrap')?.classList.remove('menu-open');
+  menu.trigger.closest('.card-wrap, .row-wrap, .queue-item')?.classList.remove('menu-open');
   if (focusTrigger && menu.trigger.isConnected) menu.trigger.focus({ preventScroll: true });
   menu.trigger = null;
 }
@@ -445,7 +509,7 @@ export function openMenu(trigger, items, at = null) {
   menu.point = at;
   if (!at) trigger.setAttribute('aria-expanded', 'true');
   // 菜单打开期间封面上的按钮保持显示
-  trigger.closest('.card-wrap, .row-wrap')?.classList.add('menu-open');
+  trigger.closest('.card-wrap, .row-wrap, .queue-item')?.classList.add('menu-open');
   fillMenu(items);
 }
 
@@ -640,12 +704,44 @@ export function createActions({ signal, player, navigate, toast }) {
     };
   }
 
+  async function queueTarget(target, mode, button) {
+    const needBusy = !target.getEntries && target.kind !== 'song' && target.kind !== 'library-playlist';
+    if (needBusy && button) button.classList.add('busy');
+    try {
+      const entries = await targetQueueEntries(target);
+      if (!entries.length) { toast(t('action.noSongs', { name: target.name })); return; }
+      if (mode === 'next') player.playNext(entries);
+      else player.playLater(entries);
+      const many = entries.length > 1;
+      const key = mode === 'next'
+        ? (many ? 'action.queuedNextMany' : 'action.queuedNext')
+        : (many ? 'action.queuedLastMany' : 'action.queuedLast');
+      toast(t(key, { name: target.name, n: entries.length }));
+    } catch (err) {
+      toast(t('action.failed', { msg: err.message }));
+    } finally {
+      if (needBusy && button) button.classList.remove('busy');
+    }
+  }
+
+  function queueEntries(target, button) {
+    if (!queueable(target)) return {};
+    return {
+      playNext: { icon: ICON.playNext, label: t('action.playNext'), onSelect: () => queueTarget(target, 'next', button) },
+      playLast: { icon: ICON.playLast, label: t('action.playLast'), onSelect: () => queueTarget(target, 'last', button) },
+    };
+  }
+
   function menuItems(target, button) {
     const items = [];
     if (target.kind === 'music-video') items.push({ icon: ICON.video, label: t('action.playMv'), onSelect: () => navigate(target.href) });
     else if (playable(target) && !target.noPlay) items.push({ icon: ICON.play, label: t('action.play'), onSelect: () => play(target, button) });
     if (target.kind === 'album' || target.kind === 'playlist' || target.onShuffle) {
       items.push({ icon: ICON.shuffle, label: t('action.shuffle'), onSelect: () => (target.onShuffle ? target.onShuffle() : play(target, button, true)) });
+    }
+    if (!target.noQueue) {
+      const qItems = Object.values(queueEntries(target, button));
+      if (qItems.length) items.push(...qItems);
     }
     if (target.kind === 'song') items.push({ icon: ICON.quality, label: t('album.quality'), onSelect: () => navigate(target.href) });
     const dl = downloadSpec(target);
@@ -685,7 +781,7 @@ export function createActions({ signal, player, navigate, toast }) {
       e.stopPropagation();
       const m = getMenu(button);
       if (!m) return;
-      const entries = { ...(m.target ? { ...libraryEntries(m.target, button), ...linkEntries(m.target) } : {}), ...m.entries };
+      const entries = { ...(m.target ? { ...queueEntries(m.target, button), ...libraryEntries(m.target, button), ...linkEntries(m.target) } : {}), ...m.entries };
       const items = [];
       for (const group of [...HEADER_MENU.map((keys) => keys.filter((key) => entries[key]).map((key) => entries[key])), m.tail || []]) {
         if (group.length) items.push(...(items.length ? ['-'] : []), ...group);
@@ -806,5 +902,18 @@ export function createActions({ signal, player, navigate, toast }) {
     return wrap;
   }
 
-  return { moreButton, coverActions, wrapCard, wrapRow, libraryButton, favoriteButton, playlistButton, toggleFavorite, headerMenu };
+  function queueRowMenuItems(entry, { section = 'upcoming', onPlayNow, onRemove } = {}, button = null) {
+    const target = entryTarget(entry);
+    const items = [];
+    if (onPlayNow) items.push({ icon: ICON.play, label: t('action.playNow'), onSelect: onPlayNow });
+    items.push(...Object.values(queueEntries(target, button)));
+    if (section === 'upcoming' && onRemove) {
+      items.push({ icon: LIB_ICON.remove, label: t('player.queueRemove', { name: target.name }), danger: true, onSelect: onRemove });
+    }
+    const rest = menuItems({ ...target, noPlay: true, noQueue: true }, button);
+    if (rest.length) items.push('-', ...rest);
+    return items;
+  }
+
+  return { moreButton, coverActions, wrapCard, wrapRow, libraryButton, favoriteButton, playlistButton, toggleFavorite, headerMenu, queueRowMenuItems };
 }

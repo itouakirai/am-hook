@@ -230,8 +230,8 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
       const albumHref = unavailable ? '' : albumPath(track);
       const albumCol = albumHref && a.albumName ? el('a', { className: 'track-album', href: albumHref, textContent: a.albumName })
         : el('span', { className: 'track-album', textContent: a.albumName || '' });
-      // 「更多」菜单：播放按歌单顺序排队
-      const more = actions.moreButton(targetOf(track, country, { albumHref, ...(video || unavailable ? {} : { onPlay: () => playTrack(track) }) }));
+      // 「更多」菜单：播放按歌单顺序排队，插播 / 最后播放带完整歌单上下文
+      const more = actions.moreButton(targetOf(track, country, { albumHref, ...(video || unavailable ? {} : { onPlay: () => playTrack(track), getEntries: () => [entryFor(track)] }) }));
 
       const row = el('div', { className: `track pl-track${video ? ' video' : ''}${unavailable ? ' unavailable' : ''}` }, cover,
         chart ? el('span', { className: 'track-rank', textContent: String(i + 1) }) : null, main, albumCol,

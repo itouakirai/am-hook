@@ -2,8 +2,8 @@
    下载中心与播放条同样是悬浮卡片，叠在播放条上方（右对齐）；展开后在其上方列出各下载任务 */
 .dl-dock {
   --dl-bottom: max(14px, env(safe-area-inset-bottom));
-  position: fixed; left: calc(50% + var(--nav-w) / 2); bottom: var(--dl-bottom); z-index: 10;
-  width: min(1040px, calc(100% - var(--nav-w) - 24px)); transform: translateX(-50%); pointer-events: none;
+  position: fixed; left: calc(50% + (var(--nav-w) - var(--queue-w)) / 2); bottom: var(--dl-bottom); z-index: 10;
+  width: min(1040px, calc(100% - var(--nav-w) - var(--queue-w) - 24px)); transform: translateX(-50%); pointer-events: none;
 }
 .dl-dock[hidden] { display: none; }
 body.has-player .dl-dock { bottom: calc(var(--dl-bottom) + var(--player-height, 72px) + 8px); }

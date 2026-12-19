@@ -106,8 +106,9 @@ pub static ASSETS: &[Asset] = &[
     asset!("station.mjs"),
     asset!("motion-art.mjs"),
     asset!("alac-check.mjs"),
-    // 播放器（MSE / PCM / JOC 引擎、混音与队列）与歌曲之间的过渡（AutoMix / 交叉淡化）的规划
+    // 播放器（MSE / PCM / JOC 引擎、混音与队列）、队列核心与歌曲之间的过渡（AutoMix / 交叉淡化）的规划
     asset!("player/player.js"),
+    asset!("player/queue.js"),
     asset!("player/automix.js"),
     // 歌曲的浏览器端解密：主线程入口、Worker 与核心（crates/am-wasm 编译产物，见 scripts/build-wasm.sh）
     asset!("decrypt/decrypt.js"),

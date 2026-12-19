@@ -226,8 +226,8 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
       const main = el('div', { className: 'track-main' },
         el('div', { className: 'track-line' }, title, a.contentRating === 'explicit' ? explicitBadge() : ''),
         a.artistName && a.artistName !== albumArtist ? el('div', { className: 'track-artist' }, ...trackArtists(track)) : null);
-      // 「更多」菜单：播放按专辑顺序排队
-      const more = actions.moreButton(targetOf(track, country, video || unavailable ? {} : { onPlay: () => playTrack(track) }));
+      // 「更多」菜单：播放按专辑顺序排队，插播 / 最后播放带完整专辑上下文
+      const more = actions.moreButton(targetOf(track, country, video || unavailable ? {} : { onPlay: () => playTrack(track), getEntries: () => [entryFor(track)] }));
 
       const row = el('div', { className: `track${video ? ' video' : ''}${unavailable ? ' unavailable' : ''}` }, num, main,
         el('span', { className: 'track-time', textContent: a.durationInMillis ? formatTime(a.durationInMillis / 1000) : '' }), more);

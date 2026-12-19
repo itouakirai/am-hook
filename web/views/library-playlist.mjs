@@ -185,19 +185,22 @@ export function mount({ root, url, signal, player, navigate, toast, onLangChange
     const list = current();
     if (!list) return null;
     if (smart) {
-      return { entries: {
-        addToPlaylist: { icon: LIB_ICON.addToPlaylist, label: t('library.addToPlaylist'), submenu: () => playlistMenuItems(() => current().tracks, { toast, navigate }) },
-        // 把当前的喜爱歌曲存成一个普通歌单（可以编辑、导出、分享）
-        saveAsPlaylist: { icon: LIB_ICON.duplicate, label: t('library.saveAsPlaylist'), onSelect: () => {
-          const copy = library.createPlaylist({ name: `${t('library.favoriteSongs')} ${t('library.copySuffix')}`, tracks: current().tracks });
-          toast(t('library.created', { name: playlistName(copy) }));
-          navigate(`/library/playlist/${copy.id}`);
-        } },
-      } };
+      return {
+        target: { kind: 'library-playlist', name: t('library.favoriteSongs'), getTracks: () => current().tracks },
+        entries: {
+          addToPlaylist: { icon: LIB_ICON.addToPlaylist, label: t('library.addToPlaylist'), submenu: () => playlistMenuItems(() => current().tracks, { toast, navigate }) },
+          // 把当前的喜爱歌曲存成一个普通歌单（可以编辑、导出、分享）
+          saveAsPlaylist: { icon: LIB_ICON.duplicate, label: t('library.saveAsPlaylist'), onSelect: () => {
+            const copy = library.createPlaylist({ name: `${t('library.favoriteSongs')} ${t('library.copySuffix')}`, tracks: current().tracks });
+            toast(t('library.created', { name: playlistName(copy) }));
+            navigate(`/library/playlist/${copy.id}`);
+          } },
+        },
+      };
     }
     return {
-      // 喜爱歌单（favorite）由 target 给出
-      target: { kind: 'library-playlist', playlistId: id, name: playlistName(list) },
+      // 喜爱歌单（favorite）及插播 / 最后播放（getTracks）由 target 给出
+      target: { kind: 'library-playlist', playlistId: id, name: playlistName(list), getTracks: () => current().tracks },
       entries: {
         edit: { icon: LIB_ICON.edit, label: t('library.editEllipsis'), onSelect: () => editPlaylist(id) },
         addToPlaylist: { icon: LIB_ICON.addToPlaylist, label: t('library.addToPlaylist'), submenu: () => playlistMenuItems(() => current().tracks, { toast, navigate, except: id }) },

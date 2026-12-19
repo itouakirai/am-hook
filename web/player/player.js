@@ -10,6 +10,9 @@
 (function (global) {
   'use strict';
 
+  const QueueModule = global.AmQueue || (typeof require === 'function' ? require('./queue.js') : null);
+  const PlaybackQueue = QueueModule && QueueModule.PlaybackQueue;
+
   const AHEAD_SECONDS = 45;
   // ALAC -> FLAC expands each source segment into several fMP4 fragments.
   // Keep this window small enough that the current and chained next track do
@@ -2336,8 +2339,13 @@
   const ICON_SHUFFLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3c2.2 0 3.4 1 4.5 2.8l3 4.4C14.6 16 15.8 17 18 17h2.5"/><path d="M3 17h3c1.6 0 2.7-.6 3.6-1.6M14.4 8.6C15.3 7.6 16.4 7 18 7h2.5"/><path d="m18 4 3 3-3 3M18 14l3 3-3 3"/></svg>';
   const ICON_REPEAT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12V9.5A3.5 3.5 0 0 1 7.5 6H20"/><path d="m17 3 3 3-3 3"/><path d="M20 12v2.5a3.5 3.5 0 0 1-3.5 3.5H4"/><path d="m7 21-3-3 3-3"/></svg>';
   const ICON_REPEAT_ONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12V9.5A3.5 3.5 0 0 1 7.5 6H20"/><path d="m17 3 3 3-3 3"/><path d="M20 12v2.5a3.5 3.5 0 0 1-3.5 3.5H4"/><path d="m7 21-3-3 3-3"/><path d="M11 10.5 12.5 9.5v5" stroke-width="1.8"/></svg>';
-  /** AutoMix（∞）：路径带 pathLength，混音中沿着 8 字流动（见 app.css 的 .queue-automix.mixing） */
-  const ICON_AUTOMIX = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="100" d="M12 12c-1.9-2.6-3.8-3.9-5.6-3.9a3.9 3.9 0 0 0 0 7.8c1.8 0 3.7-1.3 5.6-3.9Zm0 0c1.9 2.6 3.8 3.9 5.6 3.9a3.9 3.9 0 0 0 0-7.8c-1.8 0-3.7 1.3-5.6 3.9Z"/></svg>';
+  /** AutoMix（两个部分重叠的圆）：混音中两圆柔和交融呼吸（见 app.css 的 .queue-automix.mixing） */
+  const ICON_AUTOMIX = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">'
+    + '<circle class="am-c1" cx="9" cy="12" r="5.5" pathLength="100"/>'
+    + '<circle class="am-c2" cx="15" cy="12" r="5.5" pathLength="100"/></svg>';
+  const ICON_CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+  const ICON_MORE = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+  const ICON_QUEUE_EMPTY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7"/><path d="M16 14.5v5.5"/><circle cx="14" cy="20" r="2"/><path d="M16 14.5 20 13"/></svg>';
 
   /**
    * 页面底部播放条。
@@ -2388,10 +2396,15 @@
       this.listeners = new Set();
       this.unsupportedListeners = new Set();
       this.playToken = 0;
-      /** 播放队列：{ entries, pos }，entries 见 resolveEntry；pendingTrack 为正在解析的曲目 */
+      /** 播放队列：PlaybackQueue 实例（见 queue.js）；pendingTrack 为正在解析的曲目 */
       this.queue = null;
       this.queueSerial = 0;
       this.pendingTrack = null;
+      this.queueTab = 'upcoming';
+      this.queueAddedIds = new Set();
+      this.queueAddedTimers = new Map();
+      this.queueMenuHandler = null;
+      this.queueDrag = null;
       /** 随机播放（true / false）与重复播放（off / all / one），与 Apple Music 相同，下次打开时保留 */
       this.shuffle = false;
       this.repeat = 'off';
@@ -3036,15 +3049,18 @@
           swallowClick(doc.defaultView);
         }
         if (!this.$('.player-volume').contains(e.target)) this.$('.player-volume').classList.remove('expanded');
-        // data-queue-keep：全屏播放界面底部的开关（待播清单开关移到了那里，见 lyrics/panel.mjs），点击时不先收起清单
-        if (this.queuePanel.hidden || this.queuePanel.contains(e.target) || this.root.contains(e.target)
-          || e.target.closest?.('[data-queue-keep]')) return;
+        // 桌面右侧边栏（≥1000px 且不在全屏播放界面里）为非模态，点击页面其他区域不收起，方便浏览时继续插播 / 最后播放；
+        // 窄屏底部抽屉与全屏歌词内清单点外部收起，打开上下文菜单时不收起
+        const isDesktopDrawer = !this.queuePanel.classList.contains('in-lyrics') && this.isDesktopQueue();
+        if (this.queuePanel.hidden || isDesktopDrawer || this.queuePanel.contains(e.target) || this.root.contains(e.target)
+          || e.target.closest?.('[data-queue-keep], .menu, .menu-scrim')) return;
         this.closeQueue();
       });
       doc.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !this.qualityPanel.hidden) { e.preventDefault(); this.closeQualityPanel(true); return; }
-        // preventDefault：歌词界面里打开清单时，Esc 只收起清单（见 lyrics/panel.mjs）
-        if (e.key === 'Escape' && !this.queuePanel.hidden) { e.preventDefault(); this.closeQueue(true); return; }
+        if (e.key === 'Escape' && !e.defaultPrevented && !this.qualityPanel.hidden) { e.preventDefault(); this.closeQualityPanel(true); return; }
+        if (e.key === 'Escape' && !e.defaultPrevented && this.queueDrag && this.queueDrag.cancel) { e.preventDefault(); this.queueDrag.cancel(); return; }
+        // preventDefault：歌词界面里打开清单时，Esc 只收起清单（见 lyrics/panel.mjs）；行内或页面菜单已处理 Esc 时不再关清单
+        if (e.key === 'Escape' && !e.defaultPrevented && !this.queuePanel.hidden && !doc.querySelector('.menu:not([hidden])')) { e.preventDefault(); this.closeQueue(true); return; }
         if (!this.current || e.defaultPrevented || e.target.closest('input, textarea, button, a, [role="slider"]')) return;
         if (e.code === 'Space') { e.preventDefault(); this.toggle(); }
         if (e.key === 'ArrowLeft') this.seekBy(-5);
@@ -3053,15 +3069,20 @@
     }
 
     /**
-     * 待播清单，布局与交互参照 music.apple.com 的「待播清单」侧栏：
-     * 标题与「清除」、55px 的行（封面 / 歌名与艺人 / 时长），悬停时封面左上角出现移除按钮；
-     * 鼠标单击选中、双击播放，拖动整行调整顺序；触屏点按播放，拖动右侧把手调整顺序（与 iOS 相同）。
-     * 键盘：↑/↓ 选择，Enter 播放，Delete 移除，Alt+↑/↓ 移动。
-     * 窄屏时随机 / 重复按钮从播放条移到清单标题旁（与手机版相同）。
-     * 面板浮在播放条上方。
+     * 待播清单（参照 music.apple.com 桌面侧边栏与移动底部抽屉，支持「待播清单 / 历史记录」切换）：
+     *   - 桌面（≥1000px，非全屏播放界面）：右侧常驻玻璃抽屉（非模态，浏览时可边看边插播 / 最后播放）；
+     *   - 手机与窄屏（<1000px）：带遮罩与下拉把手的底部抽屉；
+     *   - 全屏播放界面：嵌入 .lyrics-queue-slot，无卡片外观。
+     * 交互：封面播放按钮 / 双击 / 触屏点按播放；悬停或右键 /「…」打开上下文菜单（立即播放、插播、最后播放、移除等）；
+     * 拖动排序（待播清单）采用独立指针跟踪、布局中线命中、插入标线、自动边缘滚动、Esc 取消与 FLIP 过渡；
+     * 键盘：↑/↓ 选行，Enter/Space 播放，Delete 移除，Alt+↑/↓ 移动并由 live region 播报。
      */
     bindQueueUi() {
       const doc = this.root.ownerDocument;
+      const win = doc.defaultView;
+      this.queueDesktop = win && win.matchMedia ? win.matchMedia('(min-width: 1000px)') : null;
+      this.queueReducedMotion = win && win.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
       const button = doc.createElement('button');
       button.type = 'button';
       button.className = 'player-queue';
@@ -3069,53 +3090,186 @@
       button.setAttribute('aria-expanded', 'false');
       this.$('.player-right').insertBefore(button, this.$('.player-volume'));
 
+      const scrim = doc.createElement('button');
+      scrim.type = 'button';
+      scrim.className = 'queue-scrim';
+      scrim.id = 'queue-scrim';
+      scrim.tabIndex = -1;
+      scrim.setAttribute('aria-hidden', 'true');
+      scrim.hidden = true;
+      doc.body.appendChild(scrim);
+
       const panel = doc.createElement('section');
       panel.className = 'queue-panel';
       panel.id = 'queue-panel';
       panel.hidden = true;
-      panel.innerHTML = '<header class="queue-head"><h2 class="queue-title"></h2>'
+      panel.setAttribute('aria-labelledby', 'queue-panel-title');
+      panel.innerHTML = '<div class="queue-grabber" aria-hidden="true"><span></span></div>'
+        + '<header class="queue-head">'
+        + '<div class="queue-head-row">'
+        + '<div class="queue-heading"><h2 class="queue-title" id="queue-panel-title"></h2><span class="queue-count"></span></div>'
+        + '<div class="queue-head-actions">'
+        + '<button class="queue-clear" type="button"></button>'
+        + `<button class="queue-close" type="button">${ICON_CLOSE}</button>`
+        + '</div></div>'
+        + '<div class="queue-toolbar">'
+        + '<div class="queue-tabs" role="tablist">'
+        + '<button class="queue-tab" type="button" role="tab" data-tab="upcoming" aria-selected="true"></button>'
+        + '<button class="queue-tab" type="button" role="tab" data-tab="history" aria-selected="false"></button>'
+        + '</div>'
+        + '<div class="queue-tools">'
         + `<button class="queue-automix" type="button" aria-pressed="false">${ICON_AUTOMIX}<span class="queue-automix-label"></span></button>`
         + `<div class="queue-switches"><button class="player-switch player-shuffle" type="button" aria-pressed="false">${ICON_SHUFFLE}</button>`
         + '<button class="player-switch player-repeat" type="button" aria-pressed="false"></button></div>'
-        + '<button class="queue-clear" type="button"></button></header>'
-        + '<p class="queue-empty" hidden></p><ol class="queue-list"></ol>';
+        + '</div></div></header>'
+        + '<div class="queue-now" hidden>'
+        + '<span class="queue-now-art-wrap"><img class="queue-now-art" alt="" draggable="false">'
+        + '<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></span>'
+        + '<span class="queue-now-text"><span class="queue-now-label"></span>'
+        + '<span class="queue-now-name"></span><span class="queue-now-artist"></span></span></div>'
+        + '<div class="queue-body">'
+        + `<div class="queue-empty" hidden><span class="queue-empty-icon">${ICON_QUEUE_EMPTY}</span>`
+        + '<p class="queue-empty-title"></p><p class="queue-empty-hint"></p></div>'
+        + '<ol class="queue-list" role="list"></ol></div>'
+        + '<div class="sr-only queue-live" aria-live="polite" aria-atomic="true"></div>';
       doc.body.appendChild(panel);
       button.setAttribute('aria-controls', panel.id);
       this.queueButton = button;
+      this.queueScrim = scrim;
       this.queuePanel = panel;
       this.queueKey = '';
       this.queueSelected = null;
 
       button.addEventListener('click', () => (panel.hidden ? this.openQueue() : this.closeQueue()));
+      scrim.addEventListener('click', () => this.closeQueue(false));
+      panel.querySelector('.queue-close').addEventListener('click', () => this.closeQueue(true));
       panel.querySelector('.player-shuffle').addEventListener('click', () => this.setShuffle(!this.shuffle));
       panel.querySelector('.player-repeat').addEventListener('click', () => this.cycleRepeat());
       panel.querySelector('.queue-automix').addEventListener('click', () => this.toggleAutomix());
       panel.querySelector('.queue-clear').addEventListener('click', () => {
-        if (this.queue) {
-          this.queue.entries.splice(this.queue.pos + 1);
-          if (this.queue.ordered) this.queue.ordered = this.queue.entries.slice();
-          // 清空后电台也不再续上
-          this.queue.more = null;
-        }
+        if (!this.queue) return;
+        this.queue.clearAfterCurrent();
+        this.announceQueue(t('player.queueCleared'));
         this.renderQueue(true);
         this.renderModes();
         this.prepareNext();
       });
 
+      const tabList = panel.querySelector('.queue-tabs');
+      const selectTab = (tab, focus = false) => {
+        if (this.queueTab === tab) return;
+        this.queueTab = tab;
+        this.queueSelected = null;
+        for (const node of tabList.querySelectorAll('.queue-tab')) {
+          const active = node.dataset.tab === tab;
+          node.setAttribute('aria-selected', String(active));
+          if (active && focus) node.focus();
+        }
+        this.renderQueue(true);
+        panel.querySelector('.queue-list').scrollTop = 0;
+      };
+      tabList.addEventListener('click', (e) => {
+        const tab = e.target.closest('.queue-tab');
+        if (tab) selectTab(tab.dataset.tab);
+      });
+      tabList.addEventListener('keydown', (e) => {
+        const tabs = [...tabList.querySelectorAll('.queue-tab')];
+        const i = tabs.indexOf(doc.activeElement);
+        if (i < 0) return;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const step = e.key === 'ArrowRight' ? 1 : -1;
+          selectTab(tabs[(i + step + tabs.length) % tabs.length].dataset.tab, true);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          selectTab(tabs[0].dataset.tab, true);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          selectTab(tabs[tabs.length - 1].dataset.tab, true);
+        }
+      });
+
+      // 窄屏底部抽屉：向下拖动顶部把手收起
+      const grabber = panel.querySelector('.queue-grabber');
+      grabber.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || panel.classList.contains('in-lyrics') || this.isDesktopQueue()) return;
+        e.preventDefault();
+        const pid = e.pointerId;
+        const startY = e.clientY;
+        let lastY = startY;
+        let lastT = performance.now();
+        let vel = 0;
+        grabber.setPointerCapture(pid);
+        panel.classList.add('is-sheet-dragging');
+        const move = (ev) => {
+          if (ev.pointerId !== pid) return;
+          const now = performance.now();
+          const dy = Math.max(0, ev.clientY - startY);
+          const dt = Math.max(1, now - lastT);
+          vel = (ev.clientY - lastY) / dt;
+          lastY = ev.clientY;
+          lastT = now;
+          panel.style.transform = dy ? `translateY(${dy}px)` : '';
+        };
+        const finish = (ev) => {
+          if (ev.pointerId !== pid && ev.type !== 'lostpointercapture') return;
+          grabber.removeEventListener('pointermove', move);
+          grabber.removeEventListener('pointerup', finish);
+          grabber.removeEventListener('pointercancel', finish);
+          grabber.removeEventListener('lostpointercapture', finish);
+          panel.classList.remove('is-sheet-dragging');
+          const dy = ev.type === 'pointerup' ? Math.max(0, ev.clientY - startY) : 0;
+          panel.style.transform = '';
+          if (ev.type === 'pointerup' && (dy >= 80 || (dy >= 32 && vel > 0.5))) this.closeQueue(false);
+        };
+        grabber.addEventListener('pointermove', move);
+        grabber.addEventListener('pointerup', finish);
+        grabber.addEventListener('pointercancel', finish);
+        grabber.addEventListener('lostpointercapture', finish);
+      });
+
+      if (this.queueDesktop) {
+        const onMedia = () => this.placeQueue();
+        if (this.queueDesktop.addEventListener) this.queueDesktop.addEventListener('change', onMedia);
+        else if (this.queueDesktop.addListener) this.queueDesktop.addListener(onMedia);
+      }
+
       const list = panel.querySelector('.queue-list');
       const rowOf = (target) => target.closest('.queue-item');
       const indexOf = (row) => Number(row.dataset.index);
+      const openRowMenu = (row, trigger, at = null) => {
+        if (!this.queue || !this.queueMenuHandler) return;
+        const idx = indexOf(row);
+        const entry = this.queue.entries[idx];
+        if (!entry) return;
+        this.queueMenuHandler(trigger, { entry, index: idx, section: this.queueTab }, at);
+      };
       let pointerType = 'mouse';
       list.addEventListener('click', (e) => {
         const row = rowOf(e.target);
         if (!row || !this.queue || this.queueDrag) return;
-        if (e.target.closest('.queue-remove')) this.removeQueueEntry(indexOf(row));
+        const idx = indexOf(row);
+        if (e.target.closest('.queue-remove')) this.removeQueueEntry(idx);
+        else if (e.target.closest('.queue-more')) openRowMenu(row, e.target.closest('.queue-more'));
+        else if (e.target.closest('.queue-play')) this.playAt(idx);
         else if (pointerType === 'mouse') this.selectQueueRow(row);
-        else this.playAt(indexOf(row));
+        else this.playAt(idx);
+      });
+      list.addEventListener('contextmenu', (e) => {
+        const row = rowOf(e.target);
+        if (!row || !this.queue || !this.queueMenuHandler || e.target.closest('.queue-remove, .queue-grip')) return;
+        e.preventDefault();
+        openRowMenu(row, row.querySelector('.queue-more') || row, { x: e.clientX, y: e.clientY });
       });
       list.addEventListener('dblclick', (e) => {
         const row = rowOf(e.target);
-        if (row && this.queue && !e.target.closest('.queue-remove')) this.playAt(indexOf(row));
+        if (row && this.queue && !e.target.closest('.queue-remove, .queue-more, .queue-play, .queue-grip')) this.playAt(indexOf(row));
+      });
+      list.addEventListener('focusin', (e) => {
+        const row = rowOf(e.target);
+        if (!row || !e.target.matches?.(':focus-visible')) return;
+        if (row.getAnimations && row.getAnimations().length) return;
+        row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       });
       list.addEventListener('keydown', (e) => {
         const row = rowOf(e.target);
@@ -3124,111 +3278,337 @@
         const rows = [...list.querySelectorAll('.queue-item')];
         const at = rows.indexOf(row);
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.playAt(index); return; }
-        if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.removeQueueEntry(index); return; }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && this.queueTab === 'upcoming') {
+          e.preventDefault();
+          this.removeQueueEntry(index);
+          return;
+        }
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
         e.preventDefault();
         const step = e.key === 'ArrowUp' ? -1 : 1;
-        if (!e.altKey) {
+        if (!e.altKey || this.queueTab !== 'upcoming') {
           const next = rows[at + step];
           if (next) { this.selectQueueRow(next); next.focus(); }
           return;
         }
         const to = index + step;
         if (to <= this.queue.pos || to >= this.queue.entries.length) return;
-        this.moveQueueEntry(index, to);
-        list.querySelector(`.queue-item[data-index="${to}"]`).focus();
+        const entry = this.queue.entries[index];
+        const before = this.captureQueueRects(list);
+        this.moveQueueEntry(index, to, { keepDom: true });
+        const moved = list.querySelector(`.queue-item[data-qid="${entry._qid}"]`) || list.querySelector(`.queue-item[data-index="${to}"]`);
+        if (moved) {
+          moved.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          this.animateQueueFlip(list, before);
+          moved.focus({ preventScroll: true });
+          const total = this.queue.entries.length - this.queue.pos - 1;
+          this.announceQueue(t('player.queueMoved', { name: entry.name || t('player.unknownTitle'), pos: to - this.queue.pos, total }));
+        }
       });
 
-      // 拖动排序：经过其他行的中线时交换位置，松开后按新顺序写回队列。
-      // 鼠标按住整行移动超过 4px 开始拖动；把手（触屏时显示）按下即开始。
-      // 指针捕获放在列表上：拖动的行会在 DOM 中移动，移动会让行内元素失去捕获
+      // 拖动排序（仅待播清单，遵循 Modern Web Guidance drag-and-drop）：
+      // 跟踪单一指针；原地抬起行并随指针平移；用兄弟行布局中线计算落点并以固定标线提示；
+      // 靠近容器上下缘自动滚动；Esc 取消；松开后原子移动 DOM 并做 FLIP 过渡，同时通过 live region 播报
       list.addEventListener('pointerdown', (e) => {
         pointerType = e.pointerType || 'mouse';
+        if (this.queueTab !== 'upcoming' || this.queueDrag || e.button !== 0) return;
         const row = rowOf(e.target);
-        if (!row || !this.queue || e.button !== 0 || e.target.closest('.queue-remove')) return;
+        if (!row || !this.queue || e.target.closest('.queue-remove, .queue-more, .queue-play')) return;
         const entry = this.queue.entries[indexOf(row)];
         const grip = e.target.closest('.queue-grip');
         if (!entry || (!grip && pointerType !== 'mouse')) return;
         if (grip) e.preventDefault();
+        const pid = e.pointerId;
         const startY = e.clientY;
+        const startScroll = list.scrollTop;
+        let lastY = e.clientY;
         let active = false;
+        let dropRef = null;
+        let raf = 0;
+        let lastFrame = 0;
+
+        const clearMarker = () => {
+          delete list.dataset.drop;
+          list.style.removeProperty('--drop-x');
+          list.style.removeProperty('--drop-y');
+          list.style.removeProperty('--drop-w');
+        };
+        const updateLift = () => {
+          const dy = lastY - startY + (list.scrollTop - startScroll);
+          row.style.translate = `0 ${dy}px`;
+        };
+        const updateDrop = () => {
+          const listRect = list.getBoundingClientRect();
+          const clampedY = Math.max(listRect.top, Math.min(lastY, listRect.bottom));
+          const pointerInList = clampedY - listRect.top + list.scrollTop - list.clientTop;
+          const items = [...list.querySelectorAll('.queue-item')];
+          const siblings = items.filter((item) => item !== row);
+          dropRef = null;
+          for (const other of siblings) {
+            const mid = other.offsetTop + other.offsetHeight / 2;
+            if (pointerInList < mid) { dropRef = other; break; }
+          }
+          // 落点就在当前行自身位置：不显示插入标线
+          const ownNext = row.nextElementSibling;
+          if (dropRef === ownNext || (!dropRef && !ownNext)) {
+            clearMarker();
+            return;
+          }
+          let lineY;
+          if (dropRef) {
+            const prev = dropRef.previousElementSibling === row ? row.previousElementSibling : dropRef.previousElementSibling;
+            const nextRect = dropRef.getBoundingClientRect();
+            lineY = prev ? (prev.getBoundingClientRect().bottom + nextRect.top) / 2 : nextRect.top;
+          } else {
+            const last = siblings[siblings.length - 1];
+            lineY = last ? last.getBoundingClientRect().bottom : listRect.top;
+          }
+          const refRect = (dropRef || siblings[siblings.length - 1] || list).getBoundingClientRect();
+          list.dataset.drop = '1';
+          list.style.setProperty('--drop-x', `${refRect.left + 10}px`);
+          list.style.setProperty('--drop-y', `${lineY}px`);
+          list.style.setProperty('--drop-w', `${Math.max(40, refRect.width - 20)}px`);
+        };
+        const stopScroll = () => {
+          if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
+          lastFrame = 0;
+        };
+        const stepScroll = (ts) => {
+          if (!active) return;
+          const dt = lastFrame ? Math.min(48, ts - lastFrame) : 16;
+          lastFrame = ts;
+          const rect = list.getBoundingClientRect();
+          const zone = Math.min(row.offsetHeight || 56, rect.height / 3);
+          let speed = 0;
+          if (lastY < rect.top + zone) speed = -Math.min(1.1, (rect.top + zone - lastY) / Math.max(1, zone)) * 0.42;
+          else if (lastY > rect.bottom - zone) speed = Math.min(1.1, (lastY - (rect.bottom - zone)) / Math.max(1, zone)) * 0.42;
+          if (speed !== 0) {
+            const prevTop = list.scrollTop;
+            list.scrollTop += speed * dt;
+            if (list.scrollTop !== prevTop) {
+              updateLift();
+              updateDrop();
+            }
+          }
+          raf = win.requestAnimationFrame(stepScroll);
+        };
+        const cleanup = (canceled = false) => {
+          list.removeEventListener('pointermove', move);
+          list.removeEventListener('pointerup', end);
+          list.removeEventListener('pointercancel', cancel);
+          list.removeEventListener('lostpointercapture', onLost);
+          stopScroll();
+          clearMarker();
+          if (!active) return;
+          active = false;
+          doc.documentElement.classList.remove('queue-sorting');
+          list.classList.remove('sorting');
+          row.classList.remove('dragging');
+          // 点击事件在 pointerup 之后触发，等它过去再允许点击
+          setTimeout(() => { this.queueDrag = null; }, 0);
+          if (canceled) {
+            const released = row.getBoundingClientRect();
+            row.style.translate = '';
+            const target = row.getBoundingClientRect();
+            if (!this.reducedMotion() && row.animate) {
+              row.animate([
+                { translate: `${released.left - target.left}px ${released.top - target.top}px` },
+                { translate: '0 0' },
+              ], { duration: 180, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+            }
+            this.announceQueue(t('player.queueMoveCanceled'));
+          }
+        };
         const begin = () => {
           active = true;
-          list.setPointerCapture(e.pointerId);
-          row.classList.add('dragging');
+          if (row.getAnimations) for (const anim of row.getAnimations()) anim.finish();
+          try { list.setPointerCapture(pid); } catch {}
+          doc.documentElement.classList.add('queue-sorting');
           list.classList.add('sorting');
-          this.queueDrag = { row };
+          row.classList.add('dragging');
+          this.queueDrag = { row, cancel: () => cleanup(true) };
           this.selectQueueRow(row);
+          updateLift();
+          updateDrop();
+          raf = win.requestAnimationFrame(stepScroll);
         };
         const move = (ev) => {
+          if (ev.pointerId !== pid) return;
+          lastY = ev.clientY;
           if (!active) {
             if (Math.abs(ev.clientY - startY) < 4) return;
             begin();
+            return;
           }
           ev.preventDefault();
-          // 靠近列表上下边缘时自动滚动
-          const box = list.getBoundingClientRect();
-          if (ev.clientY < box.top + 28) list.scrollTop -= 8;
-          else if (ev.clientY > box.bottom - 28) list.scrollTop += 8;
-          for (const other of list.querySelectorAll('.queue-item:not(.dragging)')) {
-            const r = other.getBoundingClientRect();
-            const mid = r.top + r.height / 2;
-            // other 在拖动行之前：指针越过它的中线往上时移到它前面；在之后：越过中线往下时移到它后面
-            const above = other.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING;
-            if (above && ev.clientY < mid) other.before(row);
-            else if (!above && ev.clientY > mid) other.after(row);
-          }
+          updateLift();
+          updateDrop();
         };
-        const end = () => {
-          list.removeEventListener('pointermove', move);
-          list.removeEventListener('pointerup', end);
-          list.removeEventListener('pointercancel', end);
-          if (!active) return;
-          row.classList.remove('dragging');
-          list.classList.remove('sorting');
-          // 点击事件在 pointerup 之后触发，等它过去再允许点击
-          setTimeout(() => { this.queueDrag = null; }, 0);
-          // 拖动期间可能已播完一首（pos 变化）或队列被替换，按曲目重新定位
+        const cancel = (ev) => {
+          if (ev && ev.pointerId !== pid) return;
+          cleanup(true);
+        };
+        const onLost = (ev) => {
+          if (ev.pointerId === pid && active) cleanup(true);
+        };
+        const end = (ev) => {
+          if (ev.pointerId !== pid) return;
+          if (!active) { cleanup(false); return; }
+          const releasedRect = row.getBoundingClientRect();
+          const before = this.captureQueueRects(list);
+          before.set(String(entry._qid), releasedRect);
+          row.style.translate = '';
+          const ref = dropRef;
+          cleanup(false);
+          // 计算落点在当前队列中的下标（拖动期间可能已换歌或队列被替换，按条目引用重定位）
           const q = this.queue;
           const from = q ? q.entries.indexOf(entry) : -1;
-          const to = q ? q.pos + 1 + [...list.querySelectorAll('.queue-item')].indexOf(row) : -1;
-          if (q && from > q.pos && to > q.pos && to < q.entries.length && to !== from) this.moveQueueEntry(from, to);
-          else this.renderQueue(true);
+          const ownNext = row.nextElementSibling;
+          if (!q || from <= q.pos || ref === ownNext || (!ref && !ownNext)) {
+            this.renderQueue(true);
+            return;
+          }
+          let to;
+          if (ref) {
+            const refEntry = q.entries[indexOf(ref)];
+            const refIdx = q.entries.indexOf(refEntry);
+            to = refIdx > from ? refIdx - 1 : refIdx;
+          } else {
+            to = q.entries.length - 1;
+          }
+          if (to > q.pos && to < q.entries.length && to !== from) {
+            this.moveQueueEntry(from, to, { keepDom: true });
+            const total = q.entries.length - q.pos - 1;
+            this.announceQueue(t('player.queueMoved', { name: entry.name || t('player.unknownTitle'), pos: to - q.pos, total }));
+            this.animateQueueFlip(list, before);
+          } else {
+            this.renderQueue(true);
+          }
         };
         list.addEventListener('pointermove', move);
         list.addEventListener('pointerup', end);
-        list.addEventListener('pointercancel', end);
+        list.addEventListener('pointercancel', cancel);
+        list.addEventListener('lostpointercapture', onLost);
         if (grip) begin();
       });
 
       this.renderQueueLang();
     }
 
-    /** 选中一行（鼠标单击、方向键），重绘后按曲目保留 */
+    isDesktopQueue() {
+      return !!(this.queueDesktop && this.queueDesktop.matches);
+    }
+
+    reducedMotion() {
+      return !!(this.queueReducedMotion && this.queueReducedMotion.matches);
+    }
+
+    setQueueMenuHandler(handler) {
+      this.queueMenuHandler = handler;
+    }
+
+    captureQueueRects(list) {
+      const map = new Map();
+      for (const node of list.querySelectorAll('.queue-item')) {
+        if (node.getAnimations) for (const anim of node.getAnimations()) anim.finish();
+        map.set(node.dataset.qid || node.dataset.index, node.getBoundingClientRect());
+      }
+      return map;
+    }
+
+    animateQueueFlip(list, before) {
+      if (this.reducedMotion() || !before || !before.size) return;
+      for (const node of list.querySelectorAll('.queue-item')) {
+        if (!node.animate) continue;
+        const prev = before.get(node.dataset.qid || node.dataset.index);
+        if (!prev) continue;
+        const next = node.getBoundingClientRect();
+        const dx = prev.left - next.left;
+        const dy = prev.top - next.top;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+        node.animate([
+          { translate: `${dx}px ${dy}px` },
+          { translate: '0 0' },
+        ], { duration: 220, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+      }
+    }
+
+    announceQueue(text) {
+      const live = this.queuePanel && this.queuePanel.querySelector('.queue-live');
+      if (!live) return;
+      live.textContent = '';
+      clearTimeout(this.queueLiveTimer);
+      this.queueLiveTimer = setTimeout(() => { live.textContent = text; }, 60);
+    }
+
+    pulseQueueButton() {
+      const btn = this.queueButton;
+      if (!btn) return;
+      btn.classList.remove('queue-bumped');
+      if (btn.getBoundingClientRect) btn.getBoundingClientRect();
+      btn.classList.add('queue-bumped');
+      clearTimeout(this.queueBumpTimer);
+      this.queueBumpTimer = setTimeout(() => btn.classList.remove('queue-bumped'), 380);
+    }
+
+    markQueueAdded(added) {
+      for (const entry of added) {
+        if (!entry || entry._qid == null) continue;
+        const id = entry._qid;
+        this.queueAddedIds.add(id);
+        clearTimeout(this.queueAddedTimers.get(id));
+        this.queueAddedTimers.set(id, setTimeout(() => {
+          this.queueAddedIds.delete(id);
+          this.queueAddedTimers.delete(id);
+        }, 750));
+      }
+    }
+
+    /** 选中一行（鼠标单击、方向键），重绘后按条目对象保留 */
     selectQueueRow(row) {
       this.queueSelected = this.queue ? this.queue.entries[Number(row.dataset.index)] : null;
       for (const other of this.queuePanel.querySelectorAll('.queue-item')) other.classList.toggle('selected', other === row);
     }
 
-    /** 把队列中 from 处的曲目移到 to（均在当前曲目之后） */
-    moveQueueEntry(from, to) {
-      const entries = this.queue.entries;
-      const [entry] = entries.splice(from, 1);
-      entries.splice(to, 0, entry);
+    /** 把队列中 from 处的曲目移到 to（均在当前曲目之后）；keepDom 时原子移动现有节点以保留 FLIP 与焦点 */
+    moveQueueEntry(from, to, { keepDom = false } = {}) {
+      const q = this.queue;
+      if (!q || !q.move(from, to)) return;
+      const list = this.queuePanel && this.queuePanel.querySelector('.queue-list');
+      if (keepDom && list && this.queueTab === 'upcoming' && !this.queuePanel.hidden) {
+        const rows = [...list.querySelectorAll('.queue-item')];
+        const moved = rows[from - q.pos - 1];
+        const targetPos = to - q.pos - 1;
+        if (moved && rows.length === q.entries.length - q.pos - 1) {
+          const ref = targetPos > from - q.pos - 1 ? rows[targetPos + 1] || null : rows[targetPos] || null;
+          if (typeof list.moveBefore === 'function') list.moveBefore(moved, ref);
+          else if (ref) ref.before(moved);
+          else list.append(moved);
+          const updated = [...list.querySelectorAll('.queue-item')];
+          updated.forEach((li, i) => { li.dataset.index = String(q.pos + 1 + i); });
+          const cur = this.current;
+          const paused = !!(cur && this.transport().paused);
+          this.queueKey = `${this.queueTab}|${q.pos}|${cur ? cur.track : ''}|${paused ? 1 : 0}|${q.entries.map((e) => e._qid).join(',')}`;
+          this.prepareNext();
+          return;
+        }
+      }
       this.renderQueue(true);
       this.prepareNext();
     }
 
     removeQueueEntry(index) {
       const q = this.queue;
-      const [entry] = q.entries.splice(index, 1);
-      if (q.ordered) q.ordered.splice(q.ordered.indexOf(entry), 1);
+      if (!q) return;
+      const entry = q.removeAt(index);
+      if (!entry) return;
+      this.announceQueue(t('player.queueRemoved', { name: entry.name || t('player.unknownTitle') }));
       this.renderQueue(true);
       this.renderModes();
       this.prepareNext();
       // 焦点移到原位置的下一行，没有时回到上一行或清单按钮
       const rows = this.queuePanel.querySelectorAll('.queue-item');
-      const next = rows[Math.min(index - q.pos - 1, rows.length - 1)];
+      const next = rows[Math.min(Math.max(0, index - q.pos - 1), rows.length - 1)];
       if (next) { this.selectQueueRow(next); next.focus(); } else this.queueButton.focus();
     }
 
@@ -3241,91 +3621,155 @@
     }
 
     closeQueue(refocus = false) {
+      if (this.queueDrag && this.queueDrag.cancel) this.queueDrag.cancel();
       if (this.queuePanel.hidden) return;
+      const doc = this.root.ownerDocument;
       this.queuePanel.hidden = true;
       this.queuePanel.classList.remove('in-lyrics');
-      Object.assign(this.queuePanel.style, { top: '', left: '', width: '' });
-      this.root.ownerDocument.querySelector('.lyrics-overlay.queue-open')?.classList.remove('queue-open');
+      Object.assign(this.queuePanel.style, { top: '', left: '', right: '', bottom: '', width: '', transform: '' });
+      if (this.queueScrim) this.queueScrim.hidden = true;
+      doc.body.classList.remove('queue-drawer-open');
+      doc.querySelector('.lyrics-overlay.queue-open')?.classList.remove('queue-open');
       this.queueButton.setAttribute('aria-expanded', 'false');
       this.queueSelected = null;
       if (refocus) this.queueButton.focus();
     }
 
     /**
-     * 面板右边缘与播放条对齐，底部在播放条上方；播放条隐藏时收起。
-     * 播放条并入全屏播放界面时（待播清单开关也移到界面里，见 lyrics/panel.mjs），清单占据歌词的位置
-     * （界面里的 .lyrics-queue-slot；.queue-open / .in-lyrics 的样式见 app.css）；开关不可见时收起。
+     * 摆放待播清单：
+     *   - 全屏播放界面里：无卡片外观，占据歌词区 .lyrics-queue-slot；
+     *   - 桌面（≥1000px）：右侧 340px 固定玻璃抽屉（非模态，body.queue-drawer-open 让页面与播放条让位）；
+     *   - 手机 / 窄屏（<1000px）：带遮罩的底部抽屉。
      */
     placeQueue() {
       if (this.queuePanel.hidden) return;
+      const doc = this.root.ownerDocument;
       const host = this.root.closest('.lyrics-overlay');
       if (this.root.hidden || (host && !this.queueButton.offsetParent)) { this.closeQueue(); return; }
-      const win = this.root.ownerDocument.defaultView;
+      const win = doc.defaultView;
       this.queuePanel.classList.toggle('in-lyrics', !!host);
       if (host) {
+        doc.body.classList.remove('queue-drawer-open');
+        if (this.queueScrim) this.queueScrim.hidden = true;
         // 先加 queue-open：界面据此切换布局（如竖向布局改为小封面），再按切换后的位置摆放
         host.classList.add('queue-open');
         const slot = host.querySelector('.lyrics-queue-slot').getBoundingClientRect();
-        const width = this.root.ownerDocument.documentElement.clientWidth;
+        const width = doc.documentElement.clientWidth;
         Object.assign(this.queuePanel.style, {
           top: `${slot.top}px`, bottom: `${win.innerHeight - slot.bottom}px`,
-          left: `${slot.left}px`, right: `${width - slot.right}px`, width: 'auto',
+          left: `${slot.left}px`, right: `${width - slot.right}px`, width: 'auto', transform: '',
         });
         return;
       }
-      this.queuePanel.style.top = '';
-      this.queuePanel.style.left = '';
-      this.queuePanel.style.width = '';
-      const bar = this.root.getBoundingClientRect();
-      this.queuePanel.style.right = `${Math.max(12, win.innerWidth - bar.right)}px`;
-      this.queuePanel.style.bottom = `${win.innerHeight - bar.top + 10}px`;
+      Object.assign(this.queuePanel.style, { top: '', left: '', right: '', bottom: '', width: '', transform: '' });
+      const desktop = this.isDesktopQueue();
+      doc.body.classList.toggle('queue-drawer-open', desktop);
+      if (this.queueScrim) this.queueScrim.hidden = desktop;
     }
 
     renderQueueLang() {
       const label = t('player.queue');
+      const closeLabel = t('player.queueClose');
       this.queueButton.setAttribute('aria-label', label);
       this.queueButton.title = label;
       this.queuePanel.setAttribute('aria-label', label);
-      this.queuePanel.querySelector('.queue-title').textContent = label;
+      this.queuePanel.querySelector('.queue-title').textContent = t(this.queueTab === 'history' ? 'player.queueHistory' : 'player.queueUpcoming');
       this.queuePanel.querySelector('.queue-clear').textContent = t('player.queueClear');
-      this.queuePanel.querySelector('.queue-empty').textContent = t('player.queueEmpty');
+      const close = this.queuePanel.querySelector('.queue-close');
+      close.setAttribute('aria-label', closeLabel);
+      close.title = closeLabel;
+      for (const tab of this.queuePanel.querySelectorAll('.queue-tab')) {
+        tab.textContent = t(tab.dataset.tab === 'history' ? 'player.queueHistory' : 'player.queueUpcoming');
+      }
+      this.queuePanel.querySelector('.queue-now-label').textContent = t('player.queueNowPlaying');
       this.renderModes();
       this.renderQueue(true);
     }
 
-    /** 面板打开时重绘列表；队列与播放状态未变时跳过，拖动中不重绘 */
+    /** 面板打开时重绘列表与「正在播放」卡片；队列与播放状态未变时跳过，拖动中不重绘 */
     renderQueue(force = false) {
       if (!this.queuePanel || this.queuePanel.hidden || (this.queueDrag && !force)) return;
       const q = this.queue;
-      const upcoming = q ? q.entries.slice(q.pos + 1) : [];
-      const key = q ? `${q.pos}|${q.entries.map((e) => e.track).join(',')}` : '';
+      const cur = this.current;
+      const paused = !!(cur && this.transport().paused);
+      const isHistory = this.queueTab === 'history';
+      const key = `${this.queueTab}|${q ? q.pos : -1}|${cur ? cur.track : ''}|${paused ? 1 : 0}|${q ? q.entries.map((e) => e._qid).join(',') : ''}`;
       if (!force && key === this.queueKey) return;
       this.queueKey = key;
-      this.queuePanel.querySelector('.queue-empty').hidden = upcoming.length > 0;
-      this.queuePanel.querySelector('.queue-clear').hidden = !upcoming.length;
+
+      const items = q ? (isHistory ? q.history() : q.upcoming()) : [];
+      this.queuePanel.querySelector('.queue-title').textContent = t(isHistory ? 'player.queueHistory' : 'player.queueUpcoming');
+      const countEl = this.queuePanel.querySelector('.queue-count');
+      countEl.textContent = items.length ? t(items.length === 1 ? 'player.queueCountOne' : 'player.queueCount', { n: items.length }) : '';
+      countEl.hidden = !items.length;
+
+      this.queuePanel.querySelector('.queue-clear').hidden = isHistory || !items.length;
+
+      const empty = this.queuePanel.querySelector('.queue-empty');
+      empty.hidden = items.length > 0;
+      empty.querySelector('.queue-empty-title').textContent = t(isHistory ? 'player.queueHistoryEmptyTitle' : 'player.queueEmptyTitle');
+      empty.querySelector('.queue-empty-hint').textContent = t(isHistory ? 'player.queueHistoryEmptyHint' : 'player.queueEmptyHint');
+
+      // 「正在播放」卡片（全屏播放界面内隐藏，界面左侧已有封面与标题）
+      const nowCard = this.queuePanel.querySelector('.queue-now');
+      nowCard.hidden = !cur;
+      if (cur) {
+        nowCard.classList.toggle('is-paused', paused);
+        const nowArt = nowCard.querySelector('.queue-now-art');
+        if (cur.artwork) {
+          if (nowArt.getAttribute('src') !== cur.artwork) nowArt.src = cur.artwork;
+        } else {
+          nowArt.removeAttribute('src');
+        }
+        nowCard.querySelector('.queue-now-name').textContent = cur.title || t('player.unknownTitle');
+        nowCard.querySelector('.queue-now-artist').textContent = cur.artist || '';
+      }
+
       const doc = this.root.ownerDocument;
       const list = this.queuePanel.querySelector('.queue-list');
+      list.classList.toggle('is-history', isHistory);
       const focused = doc.activeElement && list.contains(doc.activeElement);
-      list.replaceChildren(...upcoming.map((entry, i) => {
+      list.replaceChildren(...items.map(({ entry, index }) => {
         const li = doc.createElement('li');
         li.className = 'queue-item';
-        li.classList.toggle('selected', entry === this.queueSelected);
-        li.dataset.index = String(q.pos + 1 + i);
+        if (entry === this.queueSelected) li.classList.add('selected');
+        if (entry._qid != null && this.queueAddedIds.has(entry._qid)) li.classList.add('just-added');
+        li.dataset.index = String(index);
+        if (entry._qid != null) li.dataset.qid = String(entry._qid);
         li.tabIndex = 0;
-        li.title = t('player.queueHint');
+        li.title = t(isHistory ? 'player.queueHistoryHint' : 'player.queueHint');
+        const name = entry.name || t('player.unknownTitle');
         li.innerHTML = '<span class="queue-art-wrap"><img class="queue-art" alt="" loading="lazy" draggable="false">'
-          + `<button class="queue-remove" type="button">${ICON_REMOVE}</button></span>`
+          + `<button class="queue-play" type="button" tabindex="-1">${ICON_PLAY}</button>`
+          + (isHistory ? '' : `<button class="queue-remove" type="button" tabindex="-1">${ICON_REMOVE}</button>`)
+          + '</span>'
           + '<span class="queue-text"><span class="queue-name"></span><span class="queue-artist"></span></span>'
-          + `<span class="queue-time"></span><span class="queue-grip" aria-hidden="true">${ICON_GRIP}</span>`;
+          + '<span class="queue-trail"><span class="queue-time"></span>'
+          + `<button class="queue-more" type="button" aria-haspopup="menu" aria-expanded="false">${ICON_MORE}</button></span>`
+          + (isHistory ? '' : `<button class="queue-grip" type="button" tabindex="-1">${ICON_GRIP}</button>`);
         const art = li.querySelector('.queue-art');
         if (entry.artwork) art.src = entry.artwork; else art.removeAttribute('src');
-        li.querySelector('.queue-name').textContent = entry.name || t('player.unknownTitle');
+        li.querySelector('.queue-name').textContent = name;
         li.querySelector('.queue-artist').textContent = entry.artist || '';
         li.querySelector('.queue-time').textContent = entry.duration ? formatTime(entry.duration / 1000) : '';
-        const remove = li.querySelector('.queue-remove');
-        remove.tabIndex = -1;
-        remove.setAttribute('aria-label', t('player.queueRemove', { name: entry.name || '' }));
-        remove.title = t('player.queueRemove', { name: entry.name || '' });
+        const playBtn = li.querySelector('.queue-play');
+        const playLabel = t('album.playTrack', { name });
+        playBtn.setAttribute('aria-label', playLabel);
+        playBtn.title = playLabel;
+        const more = li.querySelector('.queue-more');
+        const moreLabel = t('action.moreFor', { name });
+        more.setAttribute('aria-label', moreLabel);
+        more.title = moreLabel;
+        if (!isHistory) {
+          const remove = li.querySelector('.queue-remove');
+          const removeLabel = t('player.queueRemove', { name });
+          remove.setAttribute('aria-label', removeLabel);
+          remove.title = removeLabel;
+          const grip = li.querySelector('.queue-grip');
+          const gripLabel = t('player.queueDragHandle', { name });
+          grip.setAttribute('aria-label', gripLabel);
+          grip.title = gripLabel;
+        }
         return li;
       }));
       if (focused && !list.contains(doc.activeElement)) this.queueButton.focus();
@@ -3337,16 +3781,7 @@
     setShuffle(on) {
       this.shuffle = on;
       try { localStorage.setItem('am-hook:shuffle', on ? '1' : '0'); } catch {}
-      const q = this.queue;
-      if (q && on && !q.ordered) {
-        q.ordered = q.entries.slice();
-        shuffleFrom(q.entries, q.pos + 1);
-      } else if (q && !on && q.ordered) {
-        const rest = new Set(q.entries.slice(q.pos + 1));
-        const at = q.ordered.indexOf(q.entries[q.pos]);
-        q.entries.splice(q.pos + 1, Infinity, ...q.ordered.slice(at + 1).filter((entry) => rest.has(entry)));
-        q.ordered = null;
-      }
+      if (this.queue) this.queue.setShuffle(on);
       this.renderModes();
       this.renderQueue(true);
       this.prepareNext();
@@ -3486,6 +3921,9 @@
         barTop: () => player.barTop(),
         play: (item) => player.play(item),
         playQueue: (entries, pos, options) => player.playQueue(entries, pos, options),
+        playNext: (items, options) => player.playNext(items, options),
+        playLater: (items) => player.playLater(items),
+        insertInQueue: (items, index) => player.insertInQueue(items, index),
         toggle: () => player.toggle(),
         pause: () => player.pause(),
         onChange: scoped(this.listeners),
@@ -3507,8 +3945,95 @@
      */
     async play(item) {
       // 单独播放另一首歌时结束队列；同一首歌切换音质时保留
-      if (this.queue && item.track !== this.queue.entries[this.queue.pos].track) this.clearQueue();
+      if (this.queue && item.track !== (this.queue.entries[this.queue.pos] && this.queue.entries[this.queue.pos].track)) this.clearQueue();
       return this.start(item);
+    }
+
+    /** 由当前正在播放的曲目构造队列条目（单曲播放后执行插播 / 最后播放时用来建立队列） */
+    entryFromCurrent() {
+      const c = this.current;
+      if (!c) return null;
+      const d = this.duration();
+      return {
+        track: c.track,
+        country: c.country,
+        name: c.title,
+        artist: c.artist,
+        artists: c.artists,
+        album: c.album,
+        href: c.href,
+        albumHref: c.albumHref,
+        artwork: c.artwork,
+        duration: d ? Math.round(d * 1000) : 0,
+      };
+    }
+
+    /** 若已有队列直接返回；否则从正在播放的单曲建立队列（不打断播放） */
+    ensureQueueForInsert() {
+      if (this.queue) return this.queue;
+      const cur = this.entryFromCurrent();
+      if (!cur) return null;
+      this.queue = new PlaybackQueue([cur], { pos: 0, shuffle: this.shuffle });
+      return this.queue;
+    }
+
+    /** 插播（MusicKit playNext）：空闲时按原顺序起播且不改写用户的随机设置；否则插在当前曲目之后 */
+    playNext(items, options = {}) {
+      const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
+      if (!list.length) return [];
+      if (!this.current && !this.queue) {
+        this.queue = new PlaybackQueue(list, { pos: 0, ordered: this.shuffle });
+        const added = this.queue.entries.slice();
+        this.markQueueAdded(added);
+        this.pulseQueueButton();
+        this.playAt(0);
+        return added;
+      }
+      const q = this.ensureQueueForInsert();
+      const added = q.prepend(list, { clear: !!options.clear });
+      this.markQueueAdded(added);
+      this.pulseQueueButton();
+      this.renderModes();
+      this.renderQueue(true);
+      this.prepareNext();
+      return added;
+    }
+
+    /** 最后播放（MusicKit playLater）：空闲时按原顺序起播；否则插在用户曲目末尾、自动续播曲目之前 */
+    playLater(items) {
+      const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
+      if (!list.length) return [];
+      if (!this.current && !this.queue) {
+        this.queue = new PlaybackQueue(list, { pos: 0, ordered: this.shuffle });
+        const added = this.queue.entries.slice();
+        this.markQueueAdded(added);
+        this.pulseQueueButton();
+        this.playAt(0);
+        return added;
+      }
+      const q = this.ensureQueueForInsert();
+      const added = q.append(list);
+      this.markQueueAdded(added);
+      this.pulseQueueButton();
+      this.renderModes();
+      this.renderQueue(true);
+      this.prepareNext();
+      return added;
+    }
+
+    /** 在队列指定位置插入曲目（MusicKit playAt / insertInQueue） */
+    insertInQueue(items, index) {
+      const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
+      if (!list.length) return [];
+      if (!this.current && !this.queue) return this.playLater(list);
+      const q = this.ensureQueueForInsert();
+      const added = q.insertAt(index, list);
+      this.markQueueAdded(added);
+      this.pulseQueueButton();
+      this.renderModes();
+      this.renderQueue(true);
+      this.prepareNext();
+      return added;
     }
 
     /**
@@ -3522,13 +4047,7 @@
         this.shuffle = options.shuffle;
         try { localStorage.setItem('am-hook:shuffle', this.shuffle ? '1' : '0'); } catch {}
       }
-      this.queue = { entries, pos, ordered: null, more: options.more || null, extending: false };
-      if (this.shuffle) {
-        this.queue.ordered = entries.slice();
-        entries.unshift(...entries.splice(pos, 1));
-        shuffleFrom(entries, 1);
-        this.queue.pos = 0;
-      }
+      this.queue = new PlaybackQueue(entries, { pos, shuffle: this.shuffle, more: options.more || null });
       return this.playAt(this.queue.pos);
     }
 
@@ -3541,8 +4060,7 @@
         .then(() => q.more())
         .then((entries) => {
           if (this.queue !== q || !entries || !entries.length) return;
-          q.entries.push(...entries);
-          if (q.ordered) q.ordered.push(...entries);
+          q.appendAuto(entries);
           this.renderQueue(true);
           this.renderModes();
           this.prepareNext();
@@ -3561,8 +4079,7 @@
     /** 播完当前曲目后要播放的队列条目（与 next(true) 一致）；单曲重复或没有时为 null */
     upcomingEntry() {
       const q = this.queue;
-      if (!q || this.repeat === 'one') return null;
-      return q.entries[q.pos + 1] || (this.repeat === 'all' && q.entries.length > 1 ? q.entries[0] : null);
+      return q ? q.upcomingEntry(this.repeat) : null;
     }
 
     /**

@@ -175,7 +175,7 @@ img[src*=".mzstatic.com/image/"], video.motion-video { -webkit-touch-callout: no
 
 /* 轻提示 */
 .toast {
-  position: fixed; z-index: 40; left: calc(50% + var(--nav-w) / 2); top: 18px; translate: -50% 0; max-width: calc(100vw - var(--nav-w) - 32px);
+  position: fixed; z-index: 40; left: calc(50% + (var(--nav-w) - var(--queue-w)) / 2); top: 18px; translate: -50% 0; max-width: calc(100vw - var(--nav-w) - var(--queue-w) - 32px);
   padding: 9px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow);
   font-size: 13px; animation: menu-in .15s ease-out;
 }
@@ -586,7 +586,7 @@ body.home-page {
 body.album-page { overflow-x: clip; }
 /* 整页铺主题色（官网 --joe-color，见 detail-header.mjs detailTheme）：深色布局白字、浅色布局黑字；播放条等页面外的元素不受影响 */
 body.detail-themed { background: var(--joe); }
-body.detail-themed.joe-light :is(.page, .navigation) {
+body.detail-themed.joe-light :is(.page, .navigation, .queue-panel:not(.in-lyrics)) {
   color-scheme: light;
   --glass-bg: rgba(245, 245, 247, .55);
   --glass-stroke: rgba(0, 0, 0, .05);
@@ -855,9 +855,10 @@ body.detail-themed.joe-light :is(.page, .navigation) {
  */
 body.has-player { padding-bottom: calc(var(--player-height, 56px) + 32px + env(safe-area-inset-bottom)); }
 .player {
-  position: fixed; left: calc(50% + var(--nav-w) / 2); bottom: max(20px, env(safe-area-inset-bottom)); z-index: 10;
-  width: min(720px, calc(100% - var(--nav-w) - 40px)); height: 56px; padding: 0 16px; transform: translateX(-50%);
+  position: fixed; left: calc(50% + (var(--nav-w) - var(--queue-w)) / 2); bottom: max(20px, env(safe-area-inset-bottom)); z-index: 10;
+  width: min(720px, calc(100% - var(--nav-w) - var(--queue-w) - 40px)); height: 56px; padding: 0 16px; transform: translateX(-50%);
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; border-radius: 1000px;
+  transition: left .26s cubic-bezier(.22, 1, .36, 1), width .26s cubic-bezier(.22, 1, .36, 1);
 }
 .player::before {
   content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--glass-bg);
@@ -1067,82 +1068,274 @@ html[dir="rtl"] .volume-pop { transform-origin: left center; }
 .player-retry { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 @keyframes notice-in { from { opacity: 0; translate: 0 4px; } }
 
-/* 待播清单：播放条右侧按钮打开，浮在播放条上方，右边缘与播放条对齐（位置由 player.js 设置）。
-   行的尺寸参照 music.apple.com：55px 高、40px 封面、分隔线从歌名处开始（第一行通栏），右侧时长 */
+/* 待播清单（参照 music.apple.com 桌面右侧玻璃抽屉与移动底部抽屉，支持「待播清单 / 历史记录」切换）：
+   - 桌面（≥1000px，非全屏播放界面）：右侧 340px 固定侧栏（非模态），body.queue-drawer-open 让主内容与播放条让位；
+   - 窄屏 / 手机（<1000px）：带遮罩与下拉把手的底部抽屉；
+   - 全屏播放界面（.in-lyrics）：无卡片外观，嵌入 .lyrics-queue-slot */
+.queue-scrim {
+  position: fixed; inset: 0; z-index: 14; width: 100%; height: 100%; padding: 0; border: 0;
+  background: rgba(0, 0, 0, .48); cursor: default; animation: queue-scrim-in .2s ease-out;
+}
+.queue-scrim[hidden] { display: none; }
+@keyframes queue-scrim-in { from { opacity: 0; } }
+@keyframes queue-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes queue-drawer-in { from { opacity: 0; transform: translateX(24px); } }
+@keyframes queue-sheet-in { from { opacity: 0; transform: translateY(28px); } }
+@keyframes queue-bump { 0% { transform: scale(1); } 40% { transform: scale(1.18); } 100% { transform: scale(1); } }
+.player-queue.queue-bumped { animation: queue-bump .34s cubic-bezier(.22, 1, .36, 1); }
+
 .queue-panel {
-  position: fixed; z-index: 11; width: min(400px, calc(100vw - 24px)); max-height: min(600px, 66dvh);
-  display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px;
-  background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(24px); box-shadow: var(--shadow);
-  animation: queue-in .18s ease-out;
+  position: fixed; z-index: 15; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface); color: var(--text);
 }
 .queue-panel[hidden] { display: none; }
-@keyframes queue-in { from { opacity: 0; transform: translateY(8px); } }
-.queue-head { display: flex; align-items: center; gap: 8px; padding: 18px 12px 10px 20px; }
-.queue-title { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 700; }
-.queue-switches { display: none; align-items: center; gap: 8px; }
-.queue-clear { min-height: 32px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--accent); font-size: 15px; }
-.queue-clear:hover { color: var(--accent-hover); }
-.queue-clear[hidden] { display: none; }
-/* 标题旁的 AutoMix 开关（player.js 的 renderAutomix）：开启时为强调色胶囊；混音进行中 ∞ 沿 8 字流动 */
-.queue-automix {
-  flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px 0 8px;
-  border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--muted);
-  font-size: 13px; font-weight: 600; white-space: nowrap; transition: color .15s, background-color .15s, border-color .15s;
+@supports (backdrop-filter: blur(10px)) {
+  .queue-panel:not(.in-lyrics) {
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: saturate(220%) blur(28px); backdrop-filter: saturate(220%) blur(28px);
+  }
 }
-.queue-automix svg { width: 19px; height: 19px; }
+@media (prefers-contrast: more) {
+  .queue-panel:not(.in-lyrics) { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface); border-color: var(--line-strong); }
+}
+
+/* 桌面右侧边栏（≥1000px，非全屏歌词） */
+@media (min-width: 1000px) {
+  .queue-panel:not(.in-lyrics) {
+    top: 0; right: 0; bottom: 0; z-index: 11; width: 340px;
+    border-inline-start: .5px solid var(--glass-stroke);
+    box-shadow: -8px 0 40px var(--glass-shadow);
+    animation: queue-drawer-in .24s cubic-bezier(.22, 1, .36, 1);
+  }
+}
+/* 手机 / 窄屏底部抽屉（<1000px，非全屏歌词） */
+@media (max-width: 999px) {
+  .queue-panel:not(.in-lyrics) {
+    left: calc(var(--nav-w) + 12px); right: 12px; bottom: 0; max-width: 520px; margin-inline: auto;
+    height: min(78dvh, 640px); border: 1px solid var(--glass-stroke); border-bottom: 0;
+    border-radius: 18px 18px 0 0; box-shadow: 0 -10px 40px var(--shadow);
+    animation: queue-sheet-in .26s cubic-bezier(.22, 1, .36, 1);
+  }
+  .queue-panel.is-sheet-dragging:not(.in-lyrics) { transition: none; animation: none; }
+}
+@media (max-width: 483px) {
+  .queue-panel:not(.in-lyrics) {
+    left: 0; right: 0; max-width: none; height: min(82dvh, 680px);
+    border-inline: 0; padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+.queue-grabber {
+  display: none; flex: none; padding: 10px 0 4px; justify-content: center; cursor: grab; touch-action: none;
+}
+.queue-grabber span { width: 38px; height: 4.5px; border-radius: 999px; background: var(--line-strong); }
+@media (max-width: 999px) {
+  .queue-panel:not(.in-lyrics) .queue-grabber { display: flex; }
+}
+
+.queue-head { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 18px 16px 12px 18px; }
+@media (max-width: 999px) {
+  .queue-panel:not(.in-lyrics) .queue-head { padding-top: 6px; }
+}
+.queue-head-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.queue-heading { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.queue-title { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-count { flex: none; color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.queue-count[hidden] { display: none; }
+.queue-head-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+.queue-clear {
+  min-height: 28px; padding: 0 9px; border: 0; border-radius: 7px; background: none;
+  color: var(--accent); font-size: 13px; font-weight: 600;
+}
+.queue-clear:hover { background: var(--accent-soft); color: var(--accent-hover); }
+.queue-clear[hidden] { display: none; }
+.queue-close {
+  width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%;
+  background: var(--surface-3); color: var(--muted); transition: color .15s, background-color .15s;
+}
+.queue-close:hover { color: var(--text); background: color-mix(in srgb, var(--text) 14%, transparent); }
+.queue-close svg { width: 14px; height: 14px; }
+
+.queue-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+/* 分段标签：待播清单 / 历史记录 */
+.queue-tabs {
+  display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 2px; border-radius: 9px;
+  background: color-mix(in srgb, var(--text) 8%, transparent); min-width: 0;
+}
+.queue-tab {
+  min-height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--muted);
+  font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: background-color .15s, color .15s, box-shadow .15s;
+}
+.queue-tab:hover { color: var(--text); }
+.queue-tab[aria-selected="true"] {
+  background: var(--surface-3); color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .2), 0 0 0 .5px var(--line);
+}
+@media (prefers-color-scheme: light) {
+  body:not(.artist-themed):not(.detail-themed) .queue-panel:not(.in-lyrics) .queue-tab[aria-selected="true"],
+  body.detail-themed.joe-light .queue-panel:not(.in-lyrics) .queue-tab[aria-selected="true"] {
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 .5px var(--line);
+  }
+}
+.queue-tools { flex: none; display: flex; align-items: center; gap: 6px; }
+.queue-switches { display: none; align-items: center; gap: 2px; }
+
+/* AutoMix 开关：两个部分重叠的圆；开启时带半透明填充以凸显交叠区，混音中柔和交融 */
+.queue-automix {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px 0 7px;
+  border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--muted);
+  font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: color .15s, background-color .15s, border-color .15s;
+}
+.queue-automix svg { width: 20px; height: 20px; flex: none; overflow: visible; }
+.queue-automix .am-c1, .queue-automix .am-c2 { transform-box: fill-box; transform-origin: center; transition: fill .18s ease, fill-opacity .18s ease; }
 .queue-automix:hover { color: var(--text); border-color: var(--line-strong); }
 .queue-automix[aria-pressed="true"] { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.queue-automix[aria-pressed="true"] .am-c1, .queue-automix[aria-pressed="true"] .am-c2 { fill: currentColor; fill-opacity: .22; }
 .queue-automix[hidden] { display: none; }
-.queue-automix.mixing path { stroke-dasharray: 62 38; animation: automix-flow 1.4s linear infinite; }
-@keyframes automix-flow { to { stroke-dashoffset: -100; } }
-.queue-empty { margin: 0; padding: 24px 28px 32px; color: var(--muted); font-size: 13px; line-height: 1.5; text-align: center; }
+.queue-automix.mixing .am-c1 { animation: automix-blend-left 1.6s ease-in-out infinite alternate; }
+.queue-automix.mixing .am-c2 { animation: automix-blend-right 1.6s ease-in-out infinite alternate; }
+@keyframes automix-blend-left { from { transform: translateX(0); } to { transform: translateX(1.6px); } }
+@keyframes automix-blend-right { from { transform: translateX(0); } to { transform: translateX(-1.6px); } }
+
+/* 正在播放卡片 */
+.queue-now {
+  flex: none; display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 11px;
+  margin: 0 12px 10px; padding: 8px 10px; border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  box-shadow: inset 0 0 0 .5px var(--line);
+}
+.queue-now[hidden] { display: none; }
+.queue-now-art-wrap { position: relative; width: 40px; height: 40px; border-radius: 6px; overflow: hidden; background: var(--surface-3); }
+.queue-now-art { display: block; width: 100%; height: 100%; object-fit: cover; }
+.queue-now-art-wrap .eq {
+  position: absolute; inset: 0; height: 100%; justify-content: center; align-items: center; gap: 2px;
+  padding-bottom: 0; background: rgba(0, 0, 0, .42); color: #fff;
+}
+.queue-now-art-wrap .eq i { height: 13px; }
+.queue-now.is-paused .eq i { animation-play-state: paused; }
+.queue-now-text { min-width: 0; display: flex; flex-direction: column; }
+.queue-now-label { color: var(--accent); font-size: 10.5px; font-weight: 700; letter-spacing: .04em; line-height: 1.2; text-transform: uppercase; }
+.queue-now-name, .queue-now-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-now-name { font-size: 13px; font-weight: 600; line-height: 1.3; margin-top: 1px; }
+.queue-now-artist { color: var(--muted); font-size: 12px; line-height: 1.25; }
+
+.queue-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.queue-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  margin: 0; padding: 32px 28px; text-align: center;
+}
 .queue-empty[hidden] { display: none; }
+.queue-empty-icon { width: 40px; height: 40px; margin-bottom: 4px; color: var(--faint); display: grid; place-items: center; }
+.queue-empty-icon svg { width: 34px; height: 34px; }
+.queue-empty-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.queue-empty-hint { margin: 0; max-width: 260px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+
 .queue-list {
-  margin: 0; padding: 0 10px 10px; list-style: none; overflow-y: auto; overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+  position: relative; flex: 1 1 auto; min-height: 0; margin: 0; padding: 4px 10px 24px; list-style: none;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
 }
+/* 拖动插入标线（Modern Web Guidance drag-and-drop）：fixed 定位由 JS 更新 --drop-x / --drop-y / --drop-w */
+.queue-list[data-drop]::before,
+.queue-list[data-drop]::after { content: ""; position: fixed; pointer-events: none; z-index: 30; }
+.queue-list[data-drop]::before {
+  left: calc(var(--drop-x) - 4px); top: calc(var(--drop-y) - 4px); width: 8px; height: 8px;
+  border: 2px solid var(--accent); border-radius: 50%; background: var(--surface);
+}
+.queue-list[data-drop]::after {
+  left: calc(var(--drop-x) + 4px); top: calc(var(--drop-y) - 1px);
+  width: calc(var(--drop-w) - 4px); height: 2px; border-radius: 1px; background: var(--accent);
+}
+html.queue-sorting, html.queue-sorting * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+
 .queue-item {
-  position: relative; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px;
-  height: 55px; padding: 0 10px; border-radius: 6px; cursor: default; user-select: none;
+  position: relative; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; column-gap: 11px;
+  min-height: 56px; padding: 7px 8px; border-radius: 8px; cursor: default; user-select: none; -webkit-user-select: none;
+  scroll-margin: 12px; transition: background-color .14s ease;
 }
-.queue-item::before { content: ""; position: absolute; top: 0; left: 62px; right: 10px; border-top: 1px solid var(--line); }
-.queue-item:first-child::before { left: 10px; }
-.queue-item.selected, .queue-item.dragging { background: var(--surface-3); }
-.queue-item.selected::before, .queue-item.selected + .queue-item::before,
-.queue-item.dragging::before, .queue-item.dragging + .queue-item::before { border-top-color: transparent; }
+.queue-item:last-child { margin-bottom: 12px; }
+.queue-item::before { content: ""; position: absolute; top: 0; left: 59px; right: 8px; border-top: .5px solid var(--line); }
+.queue-item:first-child::before { border-top-color: transparent; }
+.queue-item:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.queue-item.selected, .queue-item.menu-open { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.queue-item.dragging {
+  position: relative; z-index: 2; pointer-events: none; opacity: .94;
+  background: var(--surface-3); scale: 1.02; box-shadow: 0 10px 28px rgba(0, 0, 0, .35);
+}
+.queue-item.just-added { animation: queue-row-flash .72s ease-out; }
+@keyframes queue-row-flash {
+  0% { background-color: var(--accent-soft); }
+  100% { background-color: transparent; }
+}
+.queue-item:is(:hover, .selected, .menu-open, .dragging)::before,
+.queue-item:is(:hover, .selected, .menu-open, .dragging) + .queue-item::before { border-top-color: transparent; }
 .queue-item:focus { outline: none; }
 .queue-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.queue-item.dragging { z-index: 1; box-shadow: var(--shadow); }
-.queue-list.sorting, .queue-list.sorting .queue-item { cursor: grabbing; }
+
 .queue-art-wrap { position: relative; width: 40px; height: 40px; }
 .queue-art {
-  display: block; width: 40px; height: 40px; border-radius: 4px; object-fit: cover;
-  background: var(--surface-3); box-shadow: 0 3px 5px -4px rgba(0, 0, 0, .3); -webkit-user-drag: none;
+  display: block; width: 40px; height: 40px; border-radius: 5px; object-fit: cover;
+  background: var(--surface-3); box-shadow: 0 2px 6px rgba(0, 0, 0, .2); -webkit-user-drag: none;
 }
+.queue-play {
+  position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 5px; background: rgba(0, 0, 0, .48); color: #fff;
+  opacity: 0; pointer-events: none; transition: opacity .12s ease; z-index: 1;
+}
+.queue-play svg { width: 16px; height: 16px; }
+.queue-item:is(:hover, :focus-within, .selected) .queue-play { opacity: 1; pointer-events: auto; }
+.queue-list.sorting .queue-play { opacity: 0; pointer-events: none; }
+
 .queue-remove {
-  position: absolute; top: -5px; left: -6px; width: 22px; height: 22px; padding: 0; display: grid; place-items: center;
-  border: 0; border-radius: 50%; background: #8e8e93; color: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
-  opacity: 0; pointer-events: none;
+  position: absolute; top: -6px; left: -6px; z-index: 2; width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 50%; background: #8e8e93; color: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+  opacity: 0; pointer-events: none; transition: opacity .12s ease, background-color .12s ease;
 }
-.queue-remove svg { width: 14px; height: 14px; }
-.queue-item:hover .queue-remove, .queue-item.selected .queue-remove { opacity: 1; pointer-events: auto; }
-.queue-remove:hover { background: #6e6e73; }
-.queue-list.sorting .queue-remove { opacity: 0; }
+.queue-remove svg { width: 12px; height: 12px; }
+.queue-item:is(:hover, .selected, :focus-within) .queue-remove { opacity: 1; pointer-events: auto; }
+.queue-remove:hover { background: var(--accent); }
+.queue-list.sorting .queue-remove { opacity: 0; pointer-events: none; }
+
 .queue-text { min-width: 0; }
 .queue-name, .queue-artist { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-name { font-size: 13px; }
-.queue-artist { margin-top: 2px; color: var(--muted); font-size: 12px; }
-.queue-time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.queue-grip { display: none; width: 32px; height: 44px; place-items: center; margin-right: -6px; color: var(--faint); touch-action: none; }
+.queue-name { font-size: 13.5px; font-weight: 500; line-height: 1.3; }
+.queue-artist { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.25; }
+
+.queue-trail { display: grid; align-items: center; justify-items: end; }
+.queue-trail > * { grid-area: 1 / 1; }
+.queue-time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; transition: opacity .12s ease; }
+.queue-more {
+  width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); opacity: 0; pointer-events: none; transition: opacity .12s ease, background-color .12s ease, color .12s ease;
+}
+.queue-more svg { width: 16px; height: 16px; }
+.queue-more:hover { color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent); }
+.queue-item:is(:hover, :focus-within, .menu-open) .queue-more { opacity: 1; pointer-events: auto; }
+.queue-item:is(:hover, :focus-within, .menu-open) .queue-time { opacity: 0; }
+.queue-list.sorting .queue-more { opacity: 0; pointer-events: none; }
+
+.queue-grip {
+  display: none; width: 32px; height: 44px; padding: 0; border: 0; border-radius: 6px; background: none;
+  place-items: center; margin-inline-end: -4px; color: var(--faint); cursor: grab;
+  touch-action: none; -webkit-user-select: none; user-select: none;
+}
 .queue-grip svg { width: 18px; height: 18px; }
-/* 触屏：点按播放，拖动右侧把手排序（与 iOS 相同），移除按钮常显 */
+.queue-grip:is(:hover, :focus-visible) { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
+
+/* 触屏：点按播放，拖动右侧把手排序，「…」与移除常显，满足 44px 触控热区 */
 @media (hover: none), (pointer: coarse) {
+  .queue-item { min-height: 60px; }
+  .queue-list:not(.is-history) .queue-item { grid-template-columns: 40px minmax(0, 1fr) auto auto; }
+  .queue-play { display: none; }
   .queue-grip { display: grid; }
   .queue-remove { opacity: 1; pointer-events: auto; }
+  .queue-trail { display: flex; gap: 2px; }
+  .queue-more { width: 36px; height: 44px; opacity: 1; pointer-events: auto; }
+  .queue-item:is(:hover, :focus-within, .menu-open) .queue-time { opacity: 1; }
 }
 
 .seek:focus-visible .seek-thumb { transform: translateY(-50%) scale(1); }
-/* 窄一些时随机 / 重复移到待播清单标题旁（与手机版相同） */
+/* 窄一些时随机 / 重复移到待播清单工具栏（与手机版相同） */
 @media (max-width: 999px) {
   .player-center .player-switch { display: none; }
   .queue-switches { display: flex; }
@@ -1286,7 +1479,7 @@ a.track-album:hover { color: var(--text); text-decoration: underline; }
 body.artist-page { overflow-x: clip; }
 /* 整页铺主题色（官网 --joe-color，见 artist.mjs joeColor）并用深色主题；播放条等页面外的元素不受影响（专辑页 / 歌单页的深色布局同样用这套颜色） */
 body.artist-themed { background: var(--joe); }
-body.artist-themed :is(.page, .navigation), body.detail-themed:not(.joe-light) :is(.page, .navigation) {
+body.artist-themed :is(.page, .navigation, .queue-panel:not(.in-lyrics)), body.detail-themed:not(.joe-light) :is(.page, .navigation, .queue-panel:not(.in-lyrics)) {
   color-scheme: dark;
   --glass-bg: rgba(38, 38, 40, .6);
   --glass-stroke: rgba(255, 255, 255, .2);
@@ -2120,19 +2313,22 @@ html[dir="rtl"] .quality-option .q-icon { -webkit-mask-position: right center; m
   .lyrics-menu-note { padding: 2px 16px 10px; font-size: 13px; }
   .lyrics-menu-scrim { background-color: rgba(0, 0, 0, .55); }
 }
-/* 全屏播放界面里的待播清单：没有卡片外观，占据歌词的位置（.lyrics-queue-slot，位置由 player.js 设置），标题行高 72px，底部渐隐 */
+/* 全屏播放界面里的待播清单：没有卡片外观，占据歌词的位置（.lyrics-queue-slot，位置由 player.js 设置），底部渐隐 */
 .queue-panel.in-lyrics {
   --surface: #1b1a19; --surface-3: rgba(255, 255, 255, .14); --line: rgba(255, 255, 255, .1); --line-strong: rgba(255, 255, 255, .3);
   --text: #f5f3f1; --muted: rgba(255, 255, 255, .55); --faint: rgba(255, 255, 255, .4);
-  width: auto; max-height: none; padding: 0; border: 0; border-radius: 0; background: none;
+  width: auto; max-height: none; height: auto; padding: 0; border: 0; border-radius: 0; background: none;
   -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; color: var(--text); color-scheme: dark;
   animation: queue-in-lyrics .35s cubic-bezier(.25, 1, .5, 1);
 }
 @keyframes queue-in-lyrics { from { opacity: 0; transform: translateY(24px); } }
-.queue-panel.in-lyrics .queue-head { flex: none; height: 72px; padding: 0 10px; }
+.queue-panel.in-lyrics :is(.queue-grabber, .queue-close, .queue-now) { display: none; }
+.queue-panel.in-lyrics .queue-head { flex: none; padding: 12px 10px 10px; }
+.queue-panel.in-lyrics .queue-tabs { background: rgba(255, 255, 255, .12); }
+.queue-panel.in-lyrics .queue-tab[aria-selected="true"] { background: rgba(255, 255, 255, .2); color: #fff; box-shadow: none; }
 .queue-panel.in-lyrics .queue-automix[aria-pressed="true"] { background: rgba(255, 255, 255, .16); color: #fff; }
-.queue-panel.in-lyrics .queue-list { padding: 0 0 70px; scrollbar-width: none; mask-image: linear-gradient(0deg, transparent, #000 70px); }
-/* 竖向布局的控件里没有随机 / 重复，放在清单标题旁；横向布局的控件里有 */
+.queue-panel.in-lyrics .queue-list { padding: 4px 0 70px; scrollbar-width: none; mask-image: linear-gradient(0deg, transparent, #000 70px); }
+/* 竖向布局的控件里没有随机 / 重复，放在清单工具栏；横向布局的控件里有 */
 .lyrics-overlay.layout-v ~ .queue-panel.in-lyrics .queue-switches { display: flex; }
 .lyrics-overlay.layout-h ~ .queue-panel.in-lyrics .queue-switches { display: none; }
 @media (prefers-contrast: more) { .lyrics-backdrop { display: none; } }
@@ -2147,12 +2343,17 @@ html[dir="rtl"] .quality-option .q-icon { -webkit-mask-position: right center; m
 /* Windows 高对比度：不少控件只用背景色表示焦点（被系统颜色覆盖后看不见），统一补上描边 */
 @media (forced-colors: active) {
   :focus-visible { outline: 2px solid CanvasText !important; outline-offset: 1px; }
+  .queue-list[data-drop]::before { border-color: Highlight; background: Canvas; }
+  .queue-list[data-drop]::after { background: Highlight; }
 }
 
 /* ---------- 导航（官网 .navigation）：≥484px 为左侧边栏（宽 33.88vw，≥767.32px 为 260px），页面、播放条与提示让出侧边栏的宽度；
    <484px 为固定在顶部的 52px 玻璃顶栏（半透明底色 + saturate(220%) blur(16px) + 底部 0.5px 描边），菜单按钮展开为整屏菜单。
    放在文件末尾以覆盖各页面的规则 ---------- */
-:root { --nav-w: 0px; }
+:root { --nav-w: 0px; --queue-w: 0px; }
+@media (min-width: 1000px) {
+  body.queue-drawer-open { --queue-w: 340px; padding-right: var(--queue-w); }
+}
 .navigation {
   position: fixed; z-index: 8; top: 0; left: 0; display: flex; flex-direction: column; color: var(--text);
   background: var(--glass-bg); -webkit-backdrop-filter: saturate(220%) blur(16px); backdrop-filter: saturate(220%) blur(16px);

@@ -126,6 +126,28 @@ prefs.onChange((section) => {
 // 供调试与测试使用
 window.AmApp = { player, navigate: (href, options) => navigate(href, options) };
 
+// 待播清单行内「…」与右键菜单（复用 actions.mjs 的歌曲操作与插播 / 最后播放）
+const queueActions = createActions({
+  signal: new AbortController().signal,
+  player,
+  toast,
+  navigate: (href) => {
+    if ($('lyrics-overlay') && !$('lyrics-overlay').hidden) {
+      player.closeQueue();
+      $('lyrics-overlay').querySelector('.lyrics-close')?.click();
+    }
+    navigate(href);
+  },
+});
+player.setQueueMenuHandler((trigger, { entry, index, section }, at) => {
+  const items = queueActions.queueRowMenuItems(entry, {
+    section,
+    onPlayNow: () => player.playAt(index),
+    onRemove: () => player.removeQueueEntry(index),
+  }, trigger);
+  openMenu(trigger, items, at);
+});
+
 // 歌词界面跟随正在播放的歌曲
 import('/assets/lyrics/panel.mjs')
   .then(({ mountLyrics }) => {
@@ -574,8 +596,8 @@ function stylesheet(href) {
   return styles.get(href);
 }
 
-/** 由播放条、歌词界面、导航菜单维护的 body 类名，切换页面时保留 */
-const APP_CLASSES = new Set(['has-player', 'has-downloads', 'lyrics-open', 'nav-open']);
+/** 由播放条、歌词界面、导航菜单与桌面待播清单侧栏维护的 body 类名，切换页面时保留 */
+const APP_CLASSES = new Set(['has-player', 'has-downloads', 'lyrics-open', 'nav-open', 'queue-drawer-open']);
 
 function unmount() {
   if (!current) return;
