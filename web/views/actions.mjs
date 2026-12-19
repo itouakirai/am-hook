@@ -14,8 +14,10 @@ import * as library from '/assets/library.mjs';
 import { LIB_ICON, playlistMenuItems, moveMenuItems, setPlayButton } from './library-ui.mjs';
 
 export { setPlayButton };
-import { downloads } from '../download/downloads.mjs';
 import { amp, artUrl } from '../amp.mjs';
+
+/** 下载中心、下载对话框、ALAC 检测与区域检测对话框共用 downloads.css */
+const loadDownloadStyles = () => (window.AmApp?.stylesheet ? window.AmApp.stylesheet('/assets/download/downloads.css') : Promise.resolve());
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -41,7 +43,10 @@ export const ICON = {
 
 /** 打开「区域检测」对话框（只在需要时加载），options 见 openRegionCheckDialog */
 export async function openRegionCheck(options) {
-  const { openRegionCheckDialog } = await import('./region-check-dialog.mjs');
+  const [{ openRegionCheckDialog }] = await Promise.all([
+    import('./region-check-dialog.mjs'),
+    loadDownloadStyles(),
+  ]);
   return openRegionCheckDialog(options);
 }
 
@@ -50,8 +55,20 @@ export async function openRegionCheck(options) {
  * 页面已有专辑 / 歌单资源时由页面传入，「更多」菜单只检测一首（见 checkSong）
  */
 export async function openAlacCheck(options) {
-  const { openAlacCheckDialog } = await import('./alac-check-dialog.mjs');
+  const [{ openAlacCheckDialog }] = await Promise.all([
+    import('./alac-check-dialog.mjs'),
+    loadDownloadStyles(),
+  ]);
   return openAlacCheckDialog(options);
+}
+
+/** 打开专辑 / 歌单下载对话框（只在需要时加载） */
+export async function openDownloadDialog(options) {
+  const [{ openDownloadDialog: open }] = await Promise.all([
+    import('./download-dialog.mjs'),
+    loadDownloadStyles(),
+  ]);
+  return open(options);
 }
 
 /** 「更多」菜单里的检测 ALAC：歌曲条目的 amp-api 资源，资料库里的曲目只有快照时拼出所需的字段 */
@@ -748,7 +765,9 @@ export function createActions({ signal, player, navigate, toast }) {
     if (dl) {
       items.push({
         icon: ICON.download, label: t(`dlc.menu.${target.kind}`),
-        onSelect: () => downloads.add(dl).then((job) => { if (job) toast(t('dlc.added', { name: target.name })); }, (err) => toast(err.message)),
+        onSelect: () => import('../download/downloads.mjs')
+          .then(({ downloads }) => downloads.add(dl))
+          .then((job) => { if (job) toast(t('dlc.added', { name: target.name })); }, (err) => toast(err.message)),
       });
     }
     if (dl && target.kind === 'song') items.push({ icon: ICON.check, label: t('ac.button'), onSelect: () => checkSong(target, toast) });

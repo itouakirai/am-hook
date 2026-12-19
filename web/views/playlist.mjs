@@ -1,7 +1,6 @@
 // 歌单页（/https://music.apple.com/{cc}/playlist/{slug}/pl.{id}），由 app.mjs 挂载
-import { createActions, setPlayButton, ICON as ACTION_ICON, openAlacCheck, playable, targetOf, localPath } from './actions.mjs';
+import { createActions, setPlayButton, ICON as ACTION_ICON, openAlacCheck, openDownloadDialog, playable, targetOf, localPath } from './actions.mjs';
 import { createDetailHeader } from './detail-header.mjs';
-import { openDownloadDialog } from './download-dialog.mjs';
 import { amp, artUrl } from '../amp.mjs';
 
 const { formatTime, qualityIcon } = window.AmHook;
@@ -27,7 +26,7 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
     target: targetOf(playlist, country, { collection: { resource: playlist, tracks } }),
     // 下载（批量浏览器内解密，带标签、封面与歌词）：选择音质与曲目后交给下载中心
     entries: songs().length ? {
-      download: { icon: ACTION_ICON.download, label: t('dlc.downloadPlaylist'), onSelect: () => openDownloadDialog({ kind: 'playlist', resource: playlist, tracks, country, navigate, toast }) },
+      download: { icon: ACTION_ICON.download, label: t('dlc.downloadPlaylist'), onSelect: () => openDownloadDialog({ kind: 'playlist', resource: playlist, tracks, country, navigate, toast }).catch((err) => toast(err.message)) },
     } : {},
   } : null));
   moreBtn.disabled = true;

@@ -485,6 +485,8 @@ export function mountLyrics({ root, toggle, bar, player, getMeta, t, notify, onL
   bar.querySelector('.volume-toggle')?.insertAdjacentHTML('beforeend', SPEAKER_HIGH
     .replace('class="amll-speaker amll-speaker--high" viewBox="0 0 43 40"', 'class="amll-volume-icon" viewBox="14 7.5 26 25"')
     .replace('</svg>', '<path class="volume-mute" d="m28.5 15.5 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>'));
+  // 遮罩图标与播放条 SVG 都已就绪，允许 app.css 切换到 AMLL 图标
+  document.documentElement.classList.add('amll-icons-ready');
 
   /** 重新开始元素上的 CSS 动画：去掉 className、强制排版后再加上 */
   function replay(element, className) {

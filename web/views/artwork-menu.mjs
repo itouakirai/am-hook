@@ -50,9 +50,9 @@ export function artworkAt(x, y, target) {
   const img = isArtImage(hit) ? hit : [...box.querySelectorAll('img')].find(isArtImage);
   if (img) statics.push(artworkTemplate(img.currentSrc || img.src));
   let motions = [];
-  try { motions = JSON.parse(box.dataset.motion || '[]'); } catch {}
+  try { motions = JSON.parse(box.dataset.motion || '[]').filter((m) => m && m.src); } catch {}
   for (const video of box.querySelectorAll('video[data-motion-src]')) {
-    if (!motions.some((m) => m.src === video.dataset.motionSrc)) motions.unshift({ kind: '', src: video.dataset.motionSrc });
+    if (video.dataset.motionSrc && !motions.some((m) => m.src === video.dataset.motionSrc)) motions.unshift({ kind: '', src: video.dataset.motionSrc });
   }
   if (!statics.length && !motions.length) return null;
   const named = hit.closest('[data-artwork-name]');
@@ -195,6 +195,20 @@ function swallowClick() {
   addEventListener('pointerdown', done, true);
 }
 
+/** 按需弹出封面菜单：由 app.mjs 同步命中封面后动态加载本模块再调用 */
+export function openArtworkMenu(hit, x, y, { toast }) {
+  toastFn = toast;
+  const items = menuItems(hit);
+  if (!items.length) return false;
+  if (!x && !y) {
+    const r = hit.node.getBoundingClientRect();
+    x = r.left + r.width / 2;
+    y = r.top + r.height / 2;
+  }
+  openMenu(hit.node, items, { x, y });
+  return true;
+}
+
 /** app.mjs 启动时调用一次；toast(message)：底部提示 */
 export function installArtworkMenu({ toast }) {
   toastFn = toast;
@@ -202,17 +216,7 @@ export function installArtworkMenu({ toast }) {
   // 长按打开菜单的时刻；performance.now() 从页面载入算起，初值不能是 0
   let pressedAt = -Infinity;
 
-  const show = (hit, x, y) => {
-    const items = menuItems(hit);
-    if (!items.length) return false;
-    if (!x && !y) {
-      const r = hit.node.getBoundingClientRect();
-      x = r.left + r.width / 2;
-      y = r.top + r.height / 2;
-    }
-    openMenu(hit.node, items, { x, y });
-    return true;
-  };
+  const show = (hit, x, y) => openArtworkMenu(hit, x, y, { toast });
   const cancel = () => { if (press) clearTimeout(press.timer); press = null; };
 
   document.addEventListener('contextmenu', (e) => {

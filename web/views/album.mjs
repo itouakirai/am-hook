@@ -1,7 +1,6 @@
 // 专辑页（/https://music.apple.com/{cc}/album/{slug}/{id}），由 app.mjs 挂载
-import { createActions, setPlayButton, ICON as ACTION_ICON, openAlacCheck, openRegionCheck, playable, targetOf } from './actions.mjs';
+import { createActions, setPlayButton, ICON as ACTION_ICON, openAlacCheck, openRegionCheck, openDownloadDialog, playable, targetOf } from './actions.mjs';
 import { createDetailHeader } from './detail-header.mjs';
-import { openDownloadDialog } from './download-dialog.mjs';
 import { amp, artUrl } from '../amp.mjs';
 
 const { formatTime, qualityIcon } = window.AmHook;
@@ -35,7 +34,7 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
     target: targetOf(album, country, { collection: { resource: album, tracks } }),
     entries: {
       // 下载（批量浏览器内解密，带标签、封面与歌词）：选择音质与曲目后交给下载中心
-      ...(songs().length ? { download: { icon: ACTION_ICON.download, label: t('dlc.downloadAlbum'), onSelect: () => openDownloadDialog({ kind: 'album', resource: album, tracks, country, navigate, toast }) } } : {}),
+      ...(songs().length ? { download: { icon: ACTION_ICON.download, label: t('dlc.downloadAlbum'), onSelect: () => openDownloadDialog({ kind: 'album', resource: album, tracks, country, navigate, toast }).catch((err) => toast(err.message)) } } : {}),
       // 区域检测：本地区一首也不能播放时同样有用
       regions: { icon: ACTION_ICON.globe, label: t('rc.button'), onSelect: checkRegions },
     },

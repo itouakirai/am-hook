@@ -301,6 +301,8 @@ async function add(spec) {
     }
   }
   jobs.unshift(job);
+  // 首次发起下载时唤醒下载中心（app.mjs 按需加载 center.mjs 与 downloads.css）
+  globalThis.AmApp?.downloads?.ensure?.();
   if (job.kind === 'artwork') {
     // 单个文件：不需要准备元数据
     job.subtitle = spec.subtitle || '';

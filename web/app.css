@@ -887,15 +887,15 @@ body.has-player { padding-bottom: calc(var(--player-height, 56px) + 32px + env(s
  * 图标与全屏播放界面相同，取自 react-full（panel.mjs）：播放 / 暂停、随机、重复为遮罩（--amll-icon-*），随机 / 重复开启时为实心圆角方块；
  * 上一首 / 下一首为插入的 .amll-skip-icon（按下时播放箭头动画）。按钮里原有的 SVG 只在加载中（转圈）时显示
  */
-:is(.player-skip > svg:not(.amll-skip-icon), .player-switch > svg, .player-toggle:not([data-state="loading"]) > svg) { display: none; }
+html.amll-icons-ready :is(.player-skip > svg:not(.amll-skip-icon), .player-switch > svg, .player-toggle:not([data-state="loading"]) > svg) { display: none; }
 .player .amll-skip-icon { display: block; width: 32px; height: 32px; overflow: visible; }
-:is(.player-toggle, .player-switch)::before {
+html.amll-icons-ready :is(.player-toggle, .player-switch)::before {
   content: ''; display: block; width: var(--icon-size, 50%); aspect-ratio: 1; background: currentColor;
   -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
 }
 .player-toggle { --icon: var(--amll-icon-play); --icon-size: 22px; }
 .player-toggle[data-state="pause"] { --icon: var(--amll-icon-pause); }
-.player-toggle:is([data-state="loading"], :not([data-state]))::before { display: none; }
+html.amll-icons-ready .player-toggle:is([data-state="loading"], :not([data-state]))::before { display: none; }
 .player-switch { --icon-size: 24px; }
 .player-shuffle { --icon: var(--amll-icon-shuffle); }
 .player-shuffle[aria-pressed="true"] { --icon: var(--amll-icon-shuffleOn); }
@@ -1002,7 +1002,7 @@ body > .player .player-mode { display: none; }
   border: 0; border-radius: 8px; background: none; color: var(--text); transition: background-color .15s ease, color .15s ease;
 }
 /* 图标为全屏播放界面底部开关的图形（panel.mjs 的 toggleIcon），打开时为实心圆角方块、图形镂空 */
-:is(.player-lyrics, .player-queue) > svg:not(.amll-toggle-icon) { display: none; }
+html.amll-icons-ready :is(.player-lyrics, .player-queue) > svg:not(.amll-toggle-icon) { display: none; }
 .player-right .amll-toggle-icon { display: block; width: 26px; height: 26px; }
 .player-lyrics:hover, .player-queue:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
 
@@ -1017,7 +1017,7 @@ body > .player .player-mode { display: none; }
 }
 .volume-toggle svg { width: 22px; height: 22px; }
 /* 喇叭为全屏播放界面音量条右端的图形（panel.mjs 插入的 .amll-volume-icon） */
-.volume-toggle > svg:not(.amll-volume-icon) { display: none; }
+html.amll-icons-ready .volume-toggle > svg:not(.amll-volume-icon) { display: none; }
 .volume-toggle .amll-volume-icon { width: 24px; height: 24px; }
 .volume-toggle :is(.speaker-bounce-2, .speaker-bounce-3, .speaker-bounce-4, .volume-mute) { transition: opacity .1s linear; }
 .volume-mute, .player-volume[data-level="0"] .volume-toggle :is(.speaker-bounce-2, .speaker-bounce-3, .speaker-bounce-4),

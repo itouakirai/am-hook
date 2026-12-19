@@ -4,9 +4,8 @@
 //   直播电台与广播单集（format = stream）：纯音频采用广播封面舞台，视频流采用 16:9 影院舞台，用 mv/radio.mjs 播放；
 //     广播单集可以下载（音频为 M4A，视频为 MP4），直播电台显示当前歌曲（emsg）与节目表。
 // 这些接口需要用户的 media-user-token（见 station.mjs）：第一次打开电台页时请用户填写。
-import { createActions, setPlayButton, ICON as ACTION_ICON, playable, targetOf, songEntry, pagePath, artistLinks, albumPathOf, localPath } from './actions.mjs';
+import { createActions, setPlayButton, ICON as ACTION_ICON, openDownloadDialog, playable, targetOf, songEntry, pagePath, artistLinks, albumPathOf, localPath } from './actions.mjs';
 import { createDetailHeader } from './detail-header.mjs';
-import { openDownloadDialog } from './download-dialog.mjs';
 import { stationKind, withToken, askToken, onTokenChange, nextTracks, playAssets } from '/assets/station.mjs';
 import { buildIlst, imageType } from '/assets/download/mp4-tags.mjs';
 import { amp, artUrl } from '../amp.mjs';
@@ -166,7 +165,7 @@ function mountTracks({ signal, player, navigate, toast }, $) {
       // 下载当前列出的歌曲（与歌单的下载相同，电台作为「歌单」命名）
       download: {
         icon: ACTION_ICON.download, label: t('station.downloadTracks'),
-        onSelect: () => openDownloadDialog({ kind: 'playlist', resource: collection(), tracks: tracks.slice(), country, navigate, toast }),
+        onSelect: () => openDownloadDialog({ kind: 'playlist', resource: collection(), tracks: tracks.slice(), country, navigate, toast }).catch((err) => toast(err.message)),
       },
     } : {},
   } : null));

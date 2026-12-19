@@ -6,7 +6,12 @@
 // 第一个砖块是本站加的「为你推荐」入口（forYouBrick，需要 media-user-token 的个性化页面）。
 import { amp, artUrl } from '../amp.mjs';
 import { resolveLink } from './links.mjs';
-import { tokenTail, onTokenChange } from '/assets/station.mjs';
+
+/** 与 station.mjs 的 MARK_KEY 一致：只读取是否存在 token 末尾标记，避免首页静态引入整个 station.mjs */
+const STATION_TOKEN_KEY = 'am-hook:station-token';
+const hasStationToken = () => {
+  try { return !!localStorage.getItem(STATION_TOKEN_KEY); } catch { return false; }
+};
 
 const { AmI18n } = window;
 const { t } = AmI18n;
@@ -131,14 +136,14 @@ export function forYouBrick({ signal } = {}) {
   // 切换界面语言后由页面再调用一次 node.refresh()
   const sync = () => {
     label.textContent = t('forYou.title');
-    hint.textContent = t(tokenTail() ? 'forYou.brickHint' : 'forYou.brickNeedsToken');
+    hint.textContent = t(hasStationToken() ? 'forYou.brickHint' : 'forYou.brickNeedsToken');
   };
   node.refresh = sync;
   sync();
   node.insertAdjacentHTML('afterbegin', FOR_YOU_ICON);
   node.append(hint, label);
-  const off = onTokenChange(sync);
-  signal?.addEventListener('abort', off, { once: true });
+  addEventListener('am-hook:station-token', sync, { signal });
+  addEventListener('storage', (e) => { if (e.key === STATION_TOKEN_KEY || e.key === null) sync(); }, { signal });
   return node;
 }
 

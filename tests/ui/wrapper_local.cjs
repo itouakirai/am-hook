@@ -199,6 +199,7 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
     assert.equal(await hosted.locator('[data-setting-value="wrapper"]').textContent(), 'Local · wrapper.test:12340');
     assert(!serverRequests.includes('/status'), 'the server is never asked for wrapper-lite');
     await hosted.locator('[data-picker="wrapper"]').click();
+    await hosted.locator('#picker:not([hidden])').waitFor();
     assert.equal(await hosted.locator('.picker-option', { hasText: 'Server' }).count(), 0);
     const tip = hosted.locator('.picker-tip');
     assert.equal(await tip.textContent(), 'Get a token at https://token.test/apply.\nThen paste it below.');

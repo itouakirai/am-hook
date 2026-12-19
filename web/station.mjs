@@ -32,6 +32,8 @@ function mark(tail) {
     localStorage.removeItem(STOREFRONT_KEY);
   } catch {}
   for (const fn of listeners) fn(tail);
+  // 通知未导入 station.mjs 的轻量模块（如首页类别砖块 categories.mjs）
+  globalThis.dispatchEvent?.(new CustomEvent('am-hook:station-token', { detail: tail }));
 }
 
 /** 交给服务端存进 cookie，并通知 onTokenChange（参数为末尾几位） */

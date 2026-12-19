@@ -6,13 +6,11 @@
 //   mount(ctx)：挂载页面，ctx 见 render()。页面注册到 window / document 上的监听都带 ctx.signal，
 //   离开页面时 signal 中止，监听随之移除。
 
-import { mountSettings } from '/assets/pickers.mjs';
 import * as library from '/assets/library.mjs';
 import { newPlaylist, newFolder, playlistName, folderName, LIB_ICON } from '/assets/views/library-ui.mjs';
 import { openMenu, createActions, nowPlayingTarget, songTarget } from '/assets/views/actions.mjs';
-import { mountDownloadCenter } from '/assets/download/center.mjs';
-import { installArtworkMenu } from '/assets/views/artwork-menu.mjs';
 import { prefs, playbackFor, onNetworkChange, getRosellaPhrtf } from '/assets/prefs.mjs';
+import { artworkTemplate } from '/assets/amp.mjs';
 
 const { AmPlayer, useJocSettings, usePlaybackSettings } = window.AmHook;
 const { AmI18n, AmWrapper } = window;
@@ -21,6 +19,20 @@ AmI18n.apply();
 
 const $ = (id) => document.getElementById(id);
 const viewRoot = $('view');
+
+const styles = new Map();
+/** 样式表按需加载并保留：页面视图与歌词界面、下载中心 / 对话框共用 */
+function stylesheet(href) {
+  if (!styles.has(href)) {
+    const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href });
+    styles.set(href, new Promise((resolve) => {
+      link.onload = resolve;
+      link.onerror = resolve;
+    }));
+    document.head.append(link);
+  }
+  return styles.get(href);
+}
 
 /* ---------- 路由：与服务端（src/links.rs 的 parse_*_link 与 is_editorial_link）识别的页面地址相同 ---------- */
 const PAGES = [
@@ -123,8 +135,16 @@ prefs.onChange((section) => {
   if (section === 'joc') player.jocChanged();
   if (section === 'joc' || section === 'playback') playbackMaybeChanged();
 });
-// 供调试与测试使用
-window.AmApp = { player, navigate: (href, options) => navigate(href, options) };
+// 供调试、测试及按需模块使用
+window.AmApp = {
+  player,
+  navigate: (href, options) => navigate(href, options),
+  stylesheet,
+  downloads: {
+    open: () => ensureDownloadCenter().then((c) => c?.open()),
+    ensure: ensureDownloadCenter,
+  },
+};
 
 // 待播清单行内「…」与右键菜单（复用 actions.mjs 的歌曲操作与插播 / 最后播放）
 const queueActions = createActions({
@@ -148,76 +168,103 @@ player.setQueueMenuHandler((trigger, { entry, index, section }, at) => {
   openMenu(trigger, items, at);
 });
 
-// 歌词界面跟随正在播放的歌曲
-import('/assets/lyrics/panel.mjs')
-  .then(({ mountLyrics }) => {
-    const lyrics = mountLyrics({
-      root: $('lyrics-overlay'),
-      toggle: $('player').querySelector('.player-lyrics'),
-      bar: $('player'),
-      player, t, notify: toast,
-      getMeta: () => ({ title: player.current?.title, artist: player.current?.artist, artists: player.current?.artists, artwork: player.current?.artwork }),
-      navigate: (href) => navigate(href),
-      onLangChange: AmI18n.onChange,
-      onShow: resolveTarget,
-      lyricsOptions: () => { const p = prefs.get('playback'); return { language: p.lyricsLang, script: p.lyricsScript }; },
-    });
-    // 设置中心「播放 › 歌词」的语言或发音文字变了：重新取正在显示的歌词
-    const lyricsKey = () => { const p = prefs.get('playback'); return `${p.lyricsLang}|${p.lyricsScript}`; };
-    let lyricsOptionsKey = lyricsKey();
-    prefs.onChange((section) => {
-      if (section !== 'playback' || lyricsKey() === lyricsOptionsKey) return;
-      lyricsOptionsKey = lyricsKey();
-      lyrics.lyricsOptionsChanged();
-    });
+// 歌词界面按需加载：开始播放（或准备播放）时才加载 panel.mjs、amll-core.mjs 与 amll.css
+let lyricsApi = null;
+let lyricsLoading = null;
+let syncLyricsTarget = () => {};
 
-    // 标题旁的喜爱与「更多」（同 music.apple.com 全屏播放界面）：条目为正在播放的歌曲，先用播放队列里的信息，
-    // 界面展开时再取 amp-api 资源换成完整条目；菜单里跳转页面时先收起界面
-    const actions = createActions({
-      signal: new AbortController().signal, player, toast,
-      navigate: (href) => { lyrics.close(); navigate(href); },
-    });
-    let target = null;
-    let targetId = null;
-    let resolved = null;
-    // 喜爱图标取自 music.apple.com 的 favorite-button--platter（60×60，铺满 28px 的圆形按钮）：未喜爱为星形轮廓，已喜爱为镂空星形的圆盘
-    const favorite = actions.favoriteButton(() => target, 'lyrics-action lyrics-fav', {
-      star: '<svg viewBox="0 0 60 60"><path d="M19.337 44.944c.851.647 1.887.448 3.031-.393l7.444-5.465 7.445 5.465c1.145.84 2.181 1.04 3.033.393.832-.63 1.006-1.68.55-2.99l-2.941-8.742 7.508-5.386c1.144-.806 1.644-1.747 1.3-2.756-.337-.992-1.282-1.476-2.679-1.459l-9.201.07-2.8-8.804c-.43-1.342-1.16-2.083-2.215-2.083-1.044 0-1.775.741-2.212 2.083l-2.8 8.805-9.21-.071c-1.389-.017-2.327.467-2.67 1.45-.345 1.018.163 1.959 1.3 2.765l7.507 5.386-2.94 8.742c-.456 1.31-.283 2.36.55 2.99zm3.418-4.686c-.022-.03-.028-.051-.007-.123l2.575-7.008c.338-.969.296-1.407-.635-2.02l-6.197-4.162c-.053-.04-.075-.071-.064-.102.01-.03.042-.039.113-.039l7.46.262c1.03.026 1.439-.212 1.716-1.215l2.025-7.175c.02-.071.04-.095.071-.095.031 0 .051.024.073.095l2.026 7.175c.277 1.003.693 1.241 1.732 1.215l7.452-.262c.071 0 .103.009.113.04.01.03-.011.052-.064.101l-6.206 4.17c-.922.614-.973 1.043-.628 2.012l2.569 7.008c.02.072.015.094-.007.123-.022.029-.053 0-.105-.033l-5.873-4.615c-.827-.648-1.326-.648-2.162 0l-5.864 4.615c-.052.033-.083.062-.113.033z"/></svg>',
-      starFilled: '<svg viewBox="0 0 60 60"><path d="M30 60c16.412 0 30-13.618 30-30C60 13.588 46.382 0 29.97 0 13.588 0 0 13.588 0 30c0 16.382 13.618 30 30 30Zm-8.706-14.324c-1.765 1.353-3.647-.029-2.941-2.117l3.412-10.265-8.794-6.265c-1.647-1.205-1.089-3.558 1.147-3.529l10.794.088 3.294-10.323c.647-2.03 2.94-2.03 3.588 0l3.294 10.323 10.794-.088c2.265-.03 2.765 2.353 1.147 3.5l-8.794 6.294 3.441 10.265c.677 2.088-1.176 3.47-2.97 2.117L30 39.324l-8.706 6.352Z"/></svg>',
-    });
-    const more = actions.moreButton(() => target, 'lyrics-action lyrics-more');
-    $('lyrics-overlay').querySelector('.lyrics-actions').append(favorite.button, more);
-    function syncTarget() {
-      const id = (player.current && player.current.track) || null;
-      if (id === targetId) return;
-      targetId = id;
-      target = nowPlayingTarget(player.current);
-      resolved = null;
-      favorite.refresh();
-    }
-    function resolveTarget() {
-      syncTarget();
-      const id = targetId;
-      if (!id || resolved === id) return;
-      resolved = id;
-      songTarget(id, player.current.country || 'us')
-        .then((full) => { if (id === targetId) { target = full; favorite.refresh(); } })
-        .catch(() => { if (id === targetId) resolved = null; }); // 取不到时沿用播放队列里的信息，下次展开再试
-    }
-    AmI18n.onChange(() => {
-      more.title = t('action.more');
-      more.setAttribute('aria-label', more.title);
-      favorite.refresh();
-    });
+function ensureLyrics() {
+  if (lyricsApi) return Promise.resolve(lyricsApi);
+  if (lyricsLoading) return lyricsLoading;
+  lyricsLoading = Promise.all([
+    import('/assets/lyrics/panel.mjs'),
+    stylesheet('/assets/lyrics/amll.css'),
+  ])
+    .then(([{ mountLyrics }]) => {
+      const lyrics = mountLyrics({
+        root: $('lyrics-overlay'),
+        toggle: $('player').querySelector('.player-lyrics'),
+        bar: $('player'),
+        player, t, notify: toast,
+        getMeta: () => ({ title: player.current?.title, artist: player.current?.artist, artists: player.current?.artists, artwork: player.current?.artwork }),
+        navigate: (href) => navigate(href),
+        onLangChange: AmI18n.onChange,
+        onShow: resolveTarget,
+        lyricsOptions: () => { const p = prefs.get('playback'); return { language: p.lyricsLang, script: p.lyricsScript }; },
+      });
+      // 设置中心「播放 › 歌词」的语言或发音文字变了：重新取正在显示的歌词
+      const lyricsKey = () => { const p = prefs.get('playback'); return `${p.lyricsLang}|${p.lyricsScript}`; };
+      let lyricsOptionsKey = lyricsKey();
+      prefs.onChange((section) => {
+        if (section !== 'playback' || lyricsKey() === lyricsOptionsKey) return;
+        lyricsOptionsKey = lyricsKey();
+        lyrics.lyricsOptionsChanged();
+      });
 
-    const follow = (current) => {
+      // 标题旁的喜爱与「更多」（同 music.apple.com 全屏播放界面）：条目为正在播放的歌曲，先用播放队列里的信息，
+      // 界面展开时再取 amp-api 资源换成完整条目；菜单里跳转页面时先收起界面
+      const actions = createActions({
+        signal: new AbortController().signal, player, toast,
+        navigate: (href) => { lyrics.close(); navigate(href); },
+      });
+      let target = null;
+      let targetId = null;
+      let resolved = null;
+      // 喜爱图标取自 music.apple.com 的 favorite-button--platter（60×60，铺满 28px 的圆形按钮）：未喜爱为星形轮廓，已喜爱为镂空星形的圆盘
+      const favorite = actions.favoriteButton(() => target, 'lyrics-action lyrics-fav', {
+        star: '<svg viewBox="0 0 60 60"><path d="M19.337 44.944c.851.647 1.887.448 3.031-.393l7.444-5.465 7.445 5.465c1.145.84 2.181 1.04 3.033.393.832-.63 1.006-1.68.55-2.99l-2.941-8.742 7.508-5.386c1.144-.806 1.644-1.747 1.3-2.756-.337-.992-1.282-1.476-2.679-1.459l-9.201.07-2.8-8.804c-.43-1.342-1.16-2.083-2.215-2.083-1.044 0-1.775.741-2.212 2.083l-2.8 8.805-9.21-.071c-1.389-.017-2.327.467-2.67 1.45-.345 1.018.163 1.959 1.3 2.765l7.507 5.386-2.94 8.742c-.456 1.31-.283 2.36.55 2.99zm3.418-4.686c-.022-.03-.028-.051-.007-.123l2.575-7.008c.338-.969.296-1.407-.635-2.02l-6.197-4.162c-.053-.04-.075-.071-.064-.102.01-.03.042-.039.113-.039l7.46.262c1.03.026 1.439-.212 1.716-1.215l2.025-7.175c.02-.071.04-.095.071-.095.031 0 .051.024.073.095l2.026 7.175c.277 1.003.693 1.241 1.732 1.215l7.452-.262c.071 0 .103.009.113.04.01.03-.011.052-.064.101l-6.206 4.17c-.922.614-.973 1.043-.628 2.012l2.569 7.008c.02.072.015.094-.007.123-.022.029-.053 0-.105-.033l-5.873-4.615c-.827-.648-1.326-.648-2.162 0l-5.864 4.615c-.052.033-.083.062-.113.033z"/></svg>',
+        starFilled: '<svg viewBox="0 0 60 60"><path d="M30 60c16.412 0 30-13.618 30-30C60 13.588 46.382 0 29.97 0 13.588 0 0 13.588 0 30c0 16.382 13.618 30 30 30Zm-8.706-14.324c-1.765 1.353-3.647-.029-2.941-2.117l3.412-10.265-8.794-6.265c-1.647-1.205-1.089-3.558 1.147-3.529l10.794.088 3.294-10.323c.647-2.03 2.94-2.03 3.588 0l3.294 10.323 10.794-.088c2.265-.03 2.765 2.353 1.147 3.5l-8.794 6.294 3.441 10.265c.677 2.088-1.176 3.47-2.97 2.117L30 39.324l-8.706 6.352Z"/></svg>',
+      });
+      const more = actions.moreButton(() => target, 'lyrics-action lyrics-more');
+      $('lyrics-overlay').querySelector('.lyrics-actions').append(favorite.button, more);
+      function syncTarget() {
+        const id = (player.current && player.current.track) || null;
+        if (id === targetId) return;
+        targetId = id;
+        target = nowPlayingTarget(player.current);
+        resolved = null;
+        favorite.refresh();
+      }
+      function resolveTarget() {
+        syncTarget();
+        const id = targetId;
+        if (!id || resolved === id) return;
+        resolved = id;
+        songTarget(id, player.current.country || 'us')
+          .then((full) => { if (id === targetId) { target = full; favorite.refresh(); } })
+          .catch(() => { if (id === targetId) resolved = null; }); // 取不到时沿用播放队列里的信息，下次展开再试
+      }
+      AmI18n.onChange(() => {
+        more.title = t('action.more');
+        more.setAttribute('aria-label', more.title);
+        favorite.refresh();
+      });
+
+      syncLyricsTarget = syncTarget;
+      lyricsApi = lyrics;
+      const cur = player.current;
       syncTarget();
-      lyrics.setTrack(current && current.track, current && current.country);
-    };
-    follow(player.current);
-    player.onChange(follow);
-  })
-  .catch((err) => console.warn('[am-hook] 歌词界面加载失败', err));
+      lyrics.setTrack(cur && cur.track, cur && cur.country);
+      return lyricsApi;
+    })
+    .catch((err) => {
+      lyricsLoading = null;
+      console.warn('[am-hook] 歌词界面加载失败', err);
+      return null;
+    });
+  return lyricsLoading;
+}
+
+const follow = (current) => {
+  if (lyricsApi) {
+    syncLyricsTarget();
+    lyricsApi.setTrack(current && current.track, current && current.country);
+  } else if (current || player.pendingTrack) {
+    void ensureLyrics();
+  }
+};
+follow(player.current);
+player.onChange(follow);
 
 /* ---------- 导航（官网 .navigation）：≥484px 为侧边栏，<484px 为顶栏，菜单按钮展开整屏菜单 ---------- */
 const nav = $('nav');
@@ -409,15 +456,204 @@ newButton.addEventListener('click', (event) => {
   ]);
 });
 
-/* ---------- 下载中心：与播放条一样常驻（download/center.mjs，下载由 downloads.mjs 管理） ---------- */
-const downloadCenter = mountDownloadCenter({ root: $('downloads'), navigate: (href) => navigate(href) });
-window.AmApp.downloads = downloadCenter;
-// 封面的右键 / 长按菜单（保存静态与动态封面，views/artwork-menu.mjs）
-installArtworkMenu({ toast });
+/* ---------- 下载中心：首次下载或打开时按需加载（download/center.mjs + downloads.css） ---------- */
+let downloadCenter = null;
+let downloadCenterLoading = null;
+function ensureDownloadCenter() {
+  if (downloadCenter) return Promise.resolve(downloadCenter);
+  if (downloadCenterLoading) return downloadCenterLoading;
+  downloadCenterLoading = Promise.all([
+    import('/assets/download/center.mjs'),
+    stylesheet('/assets/download/downloads.css'),
+  ])
+    .then(([{ mountDownloadCenter }]) => {
+      downloadCenter = mountDownloadCenter({ root: $('downloads'), navigate: (href) => navigate(href) });
+      return downloadCenter;
+    })
+    .catch((err) => {
+      downloadCenterLoading = null;
+      console.warn('[am-hook] 下载中心加载失败', err);
+      return null;
+    });
+  return downloadCenterLoading;
+}
 
-/* ---------- 设置：主地区与曲库语言的选择面板 ---------- */
-// 面板里的「保存并检测」是用户操作：可以请求本地网络权限（见 wrapper.js 的 status）
-const settings = mountSettings({ picker: $('picker'), scrim: $('picker-scrim'), checkStatus: () => loadStatus(true) });
+/* ---------- 封面的右键 / 长按菜单：命中测试同步执行以便阻止系统菜单，菜单主体按需加载（views/artwork-menu.mjs） ---------- */
+const ART_STOP = 'button, input, select, textarea, [contenteditable=""], [contenteditable="true"], .menu, dialog';
+const ART_LONG_PRESS_MS = 500;
+const ART_MOVE_TOLERANCE = 10;
+let artworkSeq = 0;
+
+const isArtImage = (node) => node instanceof HTMLImageElement && !!artworkTemplate(node.currentSrc || node.src);
+
+function artworkAt(x, y, target) {
+  let hit = null;
+  const stack = Number.isFinite(x) && (x || y) ? document.elementsFromPoint(x, y) : [target];
+  for (const node of stack.slice(0, 12)) {
+    if (!(node instanceof Element)) continue;
+    if (node.closest(ART_STOP)) return null;
+    if (node.matches('video[data-motion-src]') || isArtImage(node)) { hit = node; break; }
+    // 盖在封面上的文字（如艺人页头图上的名字）：保留浏览器的菜单（复制文字等）
+    if ([...node.childNodes].some((c) => c.nodeType === Node.TEXT_NODE && c.data.trim())) return null;
+  }
+  // 键盘的菜单键：焦点在封面链接上
+  if (!hit && target instanceof Element && !target.closest(ART_STOP)) {
+    const inner = target.querySelector && target.querySelector('img, video[data-motion-src]');
+    if (inner && (inner.matches('video[data-motion-src]') || isArtImage(inner))) hit = inner;
+  }
+  if (!hit) return null;
+  const box = hit.closest('[data-motion]') || hit.parentElement || hit;
+  const statics = [];
+  const img = isArtImage(hit) ? hit : [...box.querySelectorAll('img')].find(isArtImage);
+  if (img) statics.push(artworkTemplate(img.currentSrc || img.src));
+  let motions = [];
+  try { motions = JSON.parse(box.dataset.motion || '[]').filter((m) => m && m.src); } catch {}
+  for (const video of box.querySelectorAll('video[data-motion-src]')) {
+    if (video.dataset.motionSrc && !motions.some((m) => m.src === video.dataset.motionSrc)) motions.unshift({ kind: '', src: video.dataset.motionSrc });
+  }
+  if (!statics.length && !motions.length) return null;
+  const named = hit.closest('[data-artwork-name]');
+  const link = hit.closest('a');
+  const name = (named && named.dataset.artworkName) || (img && img.alt) || (link && (link.getAttribute('aria-label') || link.textContent.trim().split('\n')[0])) || '';
+  return { node: hit, statics, motions, name: name.trim().slice(0, 120) };
+}
+
+function swallowClick() {
+  const stop = (e) => { e.preventDefault(); e.stopPropagation(); done(); };
+  const done = () => {
+    removeEventListener('click', stop, true);
+    removeEventListener('pointerdown', done, true);
+  };
+  addEventListener('click', stop, true);
+  addEventListener('pointerdown', done, true);
+}
+
+function installArtworkMenuTrigger({ toast }) {
+  let press = null;
+  let pressedAt = -Infinity;
+  const show = (hit, x, y) => {
+    const seq = ++artworkSeq;
+    import('/assets/views/artwork-menu.mjs')
+      .then(({ openArtworkMenu }) => {
+        if (seq === artworkSeq && hit.node.isConnected) openArtworkMenu(hit, x, y, { toast });
+      })
+      .catch((err) => console.warn('[am-hook] 封面菜单加载失败', err));
+    return true;
+  };
+  const cancel = () => { if (press) clearTimeout(press.timer); press = null; };
+
+  document.addEventListener('contextmenu', (e) => {
+    if (e.shiftKey || e.defaultPrevented) return;
+    if (performance.now() - pressedAt < 1500) { e.preventDefault(); return; }
+    const hit = artworkAt(e.clientX, e.clientY, e.target);
+    if (!hit) return;
+    cancel();
+    if (show(hit, e.clientX, e.clientY)) {
+      e.preventDefault();
+      swallowClick();
+    }
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    cancel();
+    if (e.pointerType !== 'touch' || !e.isPrimary) return;
+    const hit = artworkAt(e.clientX, e.clientY, e.target);
+    if (!hit) return;
+    const { clientX: x, clientY: y } = e;
+    press = {
+      x, y,
+      timer: setTimeout(() => {
+        press = null;
+        if (show(hit, x, y)) {
+          pressedAt = performance.now();
+          swallowClick();
+          if (navigator.vibrate) navigator.vibrate(10);
+        }
+      }, ART_LONG_PRESS_MS),
+    };
+  }, { passive: true });
+  document.addEventListener('pointermove', (e) => {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > ART_MOVE_TOLERANCE) cancel();
+  }, { passive: true });
+  for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, cancel, { passive: true });
+  addEventListener('scroll', cancel, { capture: true, passive: true });
+}
+installArtworkMenuTrigger({ toast });
+
+/* ---------- 设置：主地区与曲库语言的显示值在本地更新，选择面板（pickers.mjs）点击时再加载 ---------- */
+const displayNames = new Map();
+/** 按界面语言显示的地区 / 语言名（Intl.DisplayNames），取不到时用 fallback */
+function displayName(type, code, fallback) {
+  const locale = AmI18n.lang === 'zh' ? 'zh-CN' : 'en';
+  const key = `${locale}:${type}`;
+  try {
+    if (!displayNames.has(key)) displayNames.set(key, new Intl.DisplayNames([locale], { type, fallback: 'none' }));
+    return displayNames.get(key).of(code) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+const statusRegionName = (cc) => displayName('region', cc.toUpperCase(), cc.toUpperCase());
+
+let storefrontMap = null;
+AmI18n.storefronts().then((loaded) => { storefrontMap = loaded; renderSettingValues(); });
+
+async function renderSettingValues() {
+  const cc = AmI18n.storefront;
+  const outside = AmI18n.regions.length > 0 && !AmI18n.regions.includes(cc);
+  for (const node of document.querySelectorAll('[data-setting-value="storefront"]')) {
+    const name = displayName('region', cc.toUpperCase(), (storefrontMap && storefrontMap[cc] && storefrontMap[cc].name) || cc.toUpperCase());
+    node.textContent = `${name} · ${cc.toUpperCase()}`;
+    node.closest('[data-picker]')?.classList.toggle('is-outside', outside);
+  }
+  const wrapper = AmWrapper.settings;
+  for (const node of document.querySelectorAll('[data-setting-value="wrapper"]')) {
+    let host = wrapper.url;
+    try { host = new URL(wrapper.url).host; } catch {}
+    node.textContent = wrapper.local ? `${t('wrapper.local')} · ${host}` : t('wrapper.server');
+  }
+  const tag = await AmI18n.catalogLang(cc);
+  if (cc !== AmI18n.storefront) return;
+  for (const node of document.querySelectorAll('[data-setting-value="ampLang"]')) {
+    node.textContent = tag ? displayName('language', tag, tag) : t('settings.default');
+  }
+}
+AmI18n.onChange(renderSettingValues);
+AmI18n.onSettingsChange(renderSettingValues);
+renderSettingValues();
+
+let pickerApi = null;
+let pickerLoading = null;
+let pickerSeq = 0;
+function loadPicker() {
+  if (pickerApi) return Promise.resolve(pickerApi);
+  if (pickerLoading) return pickerLoading;
+  pickerLoading = import('/assets/pickers.mjs')
+    .then(({ mountSettings }) => {
+      pickerApi = mountSettings({ picker: $('picker'), scrim: $('picker-scrim'), checkStatus: () => loadStatus(true) });
+      return pickerApi;
+    })
+    .catch((err) => {
+      pickerLoading = null;
+      console.warn('[am-hook] 设置面板加载失败', err);
+      return null;
+    });
+  return pickerLoading;
+}
+document.addEventListener('click', (event) => {
+  if (pickerApi) return;
+  const button = event.target instanceof Element && event.target.closest('[data-picker]');
+  if (!button) return;
+  const seq = ++pickerSeq;
+  loadPicker().then((api) => {
+    if (api && seq === pickerSeq && button.isConnected) api.open(button.dataset.picker, button);
+  });
+});
+const settings = {
+  refresh() { renderSettingValues(); pickerApi?.refresh(); },
+  renderValues: renderSettingValues,
+  close(focus) { pickerSeq++; pickerApi?.close(focus); },
+};
 
 /* ---------- wrapper-lite 状态：导航底部的状态块；账号所在地区为推荐的主地区（没有选择过时即为主地区） ----------
    上行为状态点、名称、地区数（或状态文字）与展开箭头；下行为地区代码，当前主地区排在最前并高亮。
@@ -431,18 +667,6 @@ const statusBox = $('nav-status');
 const statusHead = statusBox.querySelector('.wrapper-status-head');
 const statusState = statusBox.querySelector('.wrapper-status-state');
 const statusList = statusBox.querySelector('.wrapper-status-regions');
-
-const statusRegionNames = new Map();
-/** 按界面语言显示的地区名（Intl.DisplayNames），取不到时为地区代码 */
-function statusRegionName(cc) {
-  const locale = AmI18n.lang === 'zh' ? 'zh-CN' : 'en';
-  try {
-    if (!statusRegionNames.has(locale)) statusRegionNames.set(locale, new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' }));
-    return statusRegionNames.get(locale).of(cc.toUpperCase()) || cc.toUpperCase();
-  } catch {
-    return cc.toUpperCase();
-  }
-}
 
 function renderStatus() {
   const ok = !!wrapperStatus && wrapperStatus.ok;
@@ -568,7 +792,6 @@ loadStatus();
 let current = null;
 let renderSeq = 0;
 const fragments = new Map();
-const styles = new Map();
 
 function fragment(name) {
   if (!fragments.has(name)) {
@@ -583,23 +806,11 @@ function fragment(name) {
   return fragments.get(name);
 }
 
-/** 页面额外的样式表：第一次进入页面时加载并保留（样式都限定在页面的 body 类名下） */
-function stylesheet(href) {
-  if (!styles.has(href)) {
-    const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href });
-    styles.set(href, new Promise((resolve) => {
-      link.onload = resolve;
-      link.onerror = resolve;
-    }));
-    document.head.append(link);
-  }
-  return styles.get(href);
-}
-
 /** 由播放条、歌词界面、导航菜单与桌面待播清单侧栏维护的 body 类名，切换页面时保留 */
 const APP_CLASSES = new Set(['has-player', 'has-downloads', 'lyrics-open', 'nav-open', 'queue-drawer-open']);
 
 function unmount() {
+  artworkSeq++;
   if (!current) return;
   current.controller.abort();
   current = null;

@@ -434,6 +434,7 @@ export function mountSettings({ picker, scrim, checkStatus }) {
     refresh() { renderValues(); render(); },
     /** 页面里新出现的按钮显示当前值 */
     renderValues,
+    open: show,
     close,
   };
 }
