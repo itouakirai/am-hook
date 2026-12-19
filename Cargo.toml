@@ -69,3 +69,6 @@ opt-level = 3
 # JOC 对象渲染在播放路径上，要实时跑完（opt-level 3 的双耳渲染比 z 快约 30%，wasm 大约 60 KB）
 [profile.wasm.package.joc-core]
 opt-level = 3
+
+[profile.wasm.package.joc-wasm]
+opt-level = 3

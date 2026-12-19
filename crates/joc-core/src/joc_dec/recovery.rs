@@ -9,7 +9,7 @@
 //! - `joc_gain_history.hpp`（`GainHistory`）
 //! - `joc_pcm_recovery.hpp`（`PcmRoute`、`RecoveredPcmFrame`、`JocPcmRecovery`）
 
-use crate::{fail, ErrorKind, Result};
+use crate::{fail, fma_f32, ErrorKind, Result};
 
 use super::frame::ParameterFrame;
 use super::qmf::{JocPcmReconstructor, FRAME_SAMPLES};
@@ -390,7 +390,8 @@ pub fn apply_output_gain(
         let x = pcm[idx];
         let a = clip_unit_fmin((old_gain.mantissa * x) * old_scale);
         let b = clip_unit_fmin((new_gain.mantissa * x) * new_scale);
-        pcm[idx] = b.mul_add(
+        pcm[idx] = fma_f32(
+            b,
             f32::from_bits(OUTPUT_GAIN_WINDOW_BITS[i]),
             a * f32::from_bits(OUTPUT_GAIN_WINDOW_BITS[31 - i]),
         );
@@ -561,6 +562,21 @@ impl JocPcmRecovery {
         gains: Option<&[GainDescriptor; 6]>,
         parser_clip_gain: Option<u32>,
     ) -> Result<RecoveredPcmFrame> {
+        let mut out = RecoveredPcmFrame::default();
+        self.process_into(packet, parameters, base, gains, parser_clip_gain, &mut out)?;
+        Ok(out)
+    }
+
+    /// 零堆分配版本：复用调用方持有的 `RecoveredPcmFrame` 平面缓冲。
+    pub fn process_into(
+        &mut self,
+        packet: PacketClassification,
+        parameters: Option<&ParameterFrame>,
+        base: &[f32],
+        gains: Option<&[GainDescriptor; 6]>,
+        parser_clip_gain: Option<u32>,
+        result: &mut RecoveredPcmFrame,
+    ) -> Result<()> {
         if self.failed {
             return fail(ErrorKind::State, "joc_dec", "Reset JOC recovery after failure");
         }
@@ -591,13 +607,11 @@ impl JocPcmRecovery {
             );
         }
 
-        match self.process_inner(packet, parameters, base, base_channels, gains, parser_clip_gain) {
-            Ok(frame) => Ok(frame),
-            Err(err) => {
-                self.failed = true;
-                Err(err)
-            }
+        if let Err(err) = self.process_inner(packet, parameters, base, base_channels, gains, parser_clip_gain, result) {
+            self.failed = true;
+            return Err(err);
         }
+        Ok(())
     }
 
     fn process_inner(
@@ -608,7 +622,8 @@ impl JocPcmRecovery {
         base_channels: usize,
         gains: Option<&[GainDescriptor; 6]>,
         parser_clip_gain: Option<u32>,
-    ) -> Result<RecoveredPcmFrame> {
+        result: &mut RecoveredPcmFrame,
+    ) -> Result<()> {
         // 状态 6 来自参数解析器错误而非传输层输入：前序为基础态时不得重映射为缺失（5）。
         let parser_failure = packet.input_status == 6;
         // 原生实现在缺失（5）后的下一帧存在载荷解析前复位；即使该返回载荷语法出错也须复位。
@@ -669,20 +684,25 @@ impl JocPcmRecovery {
             }
         }
 
-        let mut result = RecoveredPcmFrame {
-            planar: Vec::new(),
-            route: PcmRoute::Objects,
-            channels: 0,
-            mode: decision.mode,
-        };
+        result.route = PcmRoute::Objects;
+        result.channels = 0;
+        result.mode = decision.mode;
 
         if input.status == 0 {
             // 0x3AAA98..0x3AAB78：即使当前输出处于基础过渡模式 2，返回的首个有效帧仍须预热重建器。
             let params = parameters.expect("validated valid JOC packet carries parameters");
-            result.planar = self.objects.process(params, base)?;
+            let need = (params.object_count + 1) * FRAME_SAMPLES;
+            if result.planar.len() != need {
+                result.planar.resize(need, 0.0);
+            }
+            self.objects.process_frame_into(params, base, &mut result.planar)?;
             self.object_channels = params.object_count + 1;
         } else if decision.mode == 0 {
-            result.planar = self.objects.process_retained_metadata(base)?;
+            let need = self.object_channels * FRAME_SAMPLES;
+            if result.planar.len() != need {
+                result.planar.resize(need, 0.0);
+            }
+            self.objects.process_retained_into(base, &mut result.planar)?;
         } else if input.reuse_metadata && self.object_channels != 0 && decision.mode == 3 {
             self.objects.advance_metadata_loss_transition(base)?;
         } else if input.status == 5 && self.state == 1 && self.object_channels != 0 {
@@ -697,8 +717,9 @@ impl JocPcmRecovery {
         } else if decision.mode == 5 {
             // 0x3AA988 模式 5 清零全部输出平面；首帧有效参数到达前仅有 1 路 LFE。
             result.channels = if self.object_channels != 0 { self.object_channels } else { 1 };
-            result.planar.clear();
-            result.planar.resize(result.channels * FRAME_SAMPLES, 0.0);
+            let need = result.channels * FRAME_SAMPLES;
+            result.planar.resize(need, 0.0);
+            result.planar.fill(0.0);
         } else {
             result.channels = self.object_channels;
         }
@@ -713,6 +734,6 @@ impl JocPcmRecovery {
         self.state = decision.next_state;
         self.blocks = decision.accumulated_blocks;
         self.previous_status = input.status;
-        Ok(result)
+        Ok(())
     }
 }

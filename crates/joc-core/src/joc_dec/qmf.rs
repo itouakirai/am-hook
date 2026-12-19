@@ -8,7 +8,34 @@
 //! - `joc_pcm_reconstructor.hpp`（`JocPcmReconstructor`）
 //! - `joc_math.hpp`（`reorder_planar`）
 
-use crate::{fail, ErrorKind, Result};
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32::*;
+use crate::{fail, fma_f32, ErrorKind, Result};
+
+/// wasm32 simd128 上与标量 `fma_f32` 逐位一致的双通道乘加：`(a_f64 * b_f64 + f64(c_f32x2)) as f32`。
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+unsafe fn fma_f32x2(a_f64: v128, b_f64: v128, c_f32x2: v128) -> v128 {
+    f32x4_demote_f64x2_zero(f64x2_add(f64x2_mul(a_f64, b_f64), f64x2_promote_low_f32x4(c_f32x2)))
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+unsafe fn fma_pair(a: v128, b: v128, c: v128) -> v128 {
+    fma_f32x2(f64x2_promote_low_f32x4(a), f64x2_promote_low_f32x4(b), c)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+unsafe fn load_c32(ptr: *const ComplexF32) -> v128 {
+    v128_load64_zero(ptr as *const u64)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+unsafe fn store_c32(ptr: *mut ComplexF32, v: v128) {
+    v128_store64_lane::<0>(v, ptr as *mut u64);
+}
 
 pub use super::frame::{
     FRAME_SLOTS, MAX_DOWNMIX_CHANNELS, MAX_OBJECTS, PARAMETER_BANDS, QMF_BLOCK_SAMPLES,
@@ -30,6 +57,7 @@ pub const ANALYSIS_DELAY: usize = 640;
 pub const LFE_DELAY: usize = 1217;
 
 /// 单精度复数（对齐 `QmfFft64::Value` 与 `QmfComplex`）。
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ComplexF32 {
     pub real: f32,
@@ -54,8 +82,8 @@ impl QmfFft64 {
         let c = f32::from_bits(FFT64_TWIDDLES[2 * branch][index]);
         let s = f32::from_bits(FFT64_TWIDDLES[2 * branch + 1][index]);
         ComplexF32 {
-            real: (-s).mul_add(x.imag, c * x.real),
-            imag: s.mul_add(x.real, c * x.imag),
+            real: fma_f32(-s, x.imag, c * x.real),
+            imag: fma_f32(s, x.real, c * x.imag),
         }
     }
 
@@ -78,59 +106,143 @@ impl QmfFft64 {
         ]
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    #[inline(always)]
+    unsafe fn rotate_f32x4(r: v128, i: v128, branch: usize, index: usize) -> (v128, v128) {
+        let cf = f32::from_bits(FFT64_TWIDDLES[2 * branch][index]);
+        let sf = f32::from_bits(FFT64_TWIDDLES[2 * branch + 1][index]);
+        let c_v = f32x4_splat(cf);
+        let s_d = f64x2_splat(f64::from(sf));
+        let ns_d = f64x2_splat(f64::from(-sf));
+        let cr = f32x4_mul(c_v, r);
+        let ci = f32x4_mul(c_v, i);
+        let r_lo = fma_f32x2(ns_d, f64x2_promote_low_f32x4(i), cr);
+        let i_lo = fma_f32x2(s_d, f64x2_promote_low_f32x4(r), ci);
+        let r_hi_in = i32x4_shuffle::<2, 3, 2, 3>(r, r);
+        let i_hi_in = i32x4_shuffle::<2, 3, 2, 3>(i, i);
+        let cr_hi = i32x4_shuffle::<2, 3, 2, 3>(cr, cr);
+        let ci_hi = i32x4_shuffle::<2, 3, 2, 3>(ci, ci);
+        let r_hi = fma_f32x2(ns_d, f64x2_promote_low_f32x4(i_hi_in), cr_hi);
+        let i_hi = fma_f32x2(s_d, f64x2_promote_low_f32x4(r_hi_in), ci_hi);
+        (i32x4_shuffle::<0, 1, 4, 5>(r_lo, r_hi), i32x4_shuffle::<0, 1, 4, 5>(i_lo, i_hi))
+    }
+
     /// 原地执行 64 点正向基 4 FFT；`scaled = true` 时首级前乘 `1/64`。
     pub fn transform(data: &mut QmfSlot, scaled: bool) {
         let mut scratch = [0.0f32; 128];
-        for n in 0..16 {
-            let mut x = [ComplexF32::default(); 4];
-            for j in 0..4 {
-                x[j] = data[n + 16 * j];
-                if scaled {
-                    x[j].real *= 1.0f32 / 64.0f32;
-                    x[j].imag *= 1.0f32 / 64.0f32;
-                }
+        if scaled {
+            const INV64: f32 = 1.0f32 / 64.0f32;
+            for n in 0..16 {
+                let x = [
+                    ComplexF32 { real: data[n].real * INV64, imag: data[n].imag * INV64 },
+                    ComplexF32 { real: data[n + 16].real * INV64, imag: data[n + 16].imag * INV64 },
+                    ComplexF32 { real: data[n + 32].real * INV64, imag: data[n + 32].imag * INV64 },
+                    ComplexF32 { real: data[n + 48].real * INV64, imag: data[n + 48].imag * INV64 },
+                ];
+                let y = Self::butterfly(x);
+                let base = 8 * (n / 4) + (n % 4);
+                scratch[base] = y[0].real;
+                scratch[base + 4] = y[0].imag;
+                scratch[32 + base] = y[1].real;
+                scratch[36 + base] = y[1].imag;
+                scratch[64 + base] = y[2].real;
+                scratch[68 + base] = y[2].imag;
+                scratch[96 + base] = y[3].real;
+                scratch[100 + base] = y[3].imag;
             }
-            let y = Self::butterfly(x);
-            for j in 0..4 {
-                let p = 32 * j + 8 * (n / 4) + (n % 4);
-                scratch[p] = y[j].real;
-                scratch[p + 4] = y[j].imag;
+        } else {
+            for n in 0..16 {
+                let x = [data[n], data[n + 16], data[n + 32], data[n + 48]];
+                let y = Self::butterfly(x);
+                let base = 8 * (n / 4) + (n % 4);
+                scratch[base] = y[0].real;
+                scratch[base + 4] = y[0].imag;
+                scratch[32 + base] = y[1].real;
+                scratch[36 + base] = y[1].imag;
+                scratch[64 + base] = y[2].real;
+                scratch[68 + base] = y[2].imag;
+                scratch[96 + base] = y[3].real;
+                scratch[100 + base] = y[3].imag;
             }
         }
-        for group in 0..4 {
-            for lane in 0..4 {
-                let mut x = [ComplexF32::default(); 4];
-                for j in 0..4 {
-                    let p = 32 * group + 8 * j + lane;
-                    x[j] = ComplexF32 { real: scratch[p], imag: scratch[p + 4] };
-                    if group != 0 && j != 0 {
-                        x[j] = Self::rotate(x[j], j - 1, group);
-                    }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        unsafe {
+            let ptr = scratch.as_mut_ptr();
+            for group in 0..4 {
+                let g = 32 * group;
+                let mut r0 = core::ptr::read_unaligned(ptr.add(g) as *const v128);
+                let mut i0 = core::ptr::read_unaligned(ptr.add(g + 4) as *const v128);
+                let mut r1 = core::ptr::read_unaligned(ptr.add(g + 8) as *const v128);
+                let mut i1 = core::ptr::read_unaligned(ptr.add(g + 12) as *const v128);
+                let mut r2 = core::ptr::read_unaligned(ptr.add(g + 16) as *const v128);
+                let mut i2 = core::ptr::read_unaligned(ptr.add(g + 20) as *const v128);
+                let mut r3 = core::ptr::read_unaligned(ptr.add(g + 24) as *const v128);
+                let mut i3 = core::ptr::read_unaligned(ptr.add(g + 28) as *const v128);
+                if group != 0 {
+                    (r1, i1) = Self::rotate_f32x4(r1, i1, 0, group);
+                    (r2, i2) = Self::rotate_f32x4(r2, i2, 1, group);
+                    (r3, i3) = Self::rotate_f32x4(r3, i3, 2, group);
                 }
-                let y = Self::butterfly(x);
-                for j in 0..4 {
-                    let p = 32 * group + 8 * j + lane;
-                    scratch[p] = y[j].real;
-                    scratch[p + 4] = y[j].imag;
+                let ar = f32x4_add(r0, r2);
+                let br = f32x4_add(r1, r3);
+                let cr = f32x4_sub(r0, r2);
+                let dr = f32x4_sub(r1, r3);
+                let ai = f32x4_add(i0, i2);
+                let bi = f32x4_add(i1, i3);
+                let ci = f32x4_sub(i0, i2);
+                let di = f32x4_sub(i1, i3);
+                r0 = f32x4_add(ar, br); i0 = f32x4_add(ai, bi);
+                r1 = f32x4_sub(ar, br); i1 = f32x4_sub(ai, bi);
+                r2 = f32x4_add(cr, di); i2 = f32x4_sub(ci, dr);
+                r3 = f32x4_sub(cr, di); i3 = f32x4_add(ci, dr);
+                core::ptr::write_unaligned(ptr.add(g) as *mut v128, r0);
+                core::ptr::write_unaligned(ptr.add(g + 4) as *mut v128, i0);
+                core::ptr::write_unaligned(ptr.add(g + 8) as *mut v128, r1);
+                core::ptr::write_unaligned(ptr.add(g + 12) as *mut v128, i1);
+                core::ptr::write_unaligned(ptr.add(g + 16) as *mut v128, r2);
+                core::ptr::write_unaligned(ptr.add(g + 20) as *mut v128, i2);
+                core::ptr::write_unaligned(ptr.add(g + 24) as *mut v128, r3);
+                core::ptr::write_unaligned(ptr.add(g + 28) as *mut v128, i3);
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        {
+            for group in 0..4 {
+                for lane in 0..4 {
+                    let mut x = [ComplexF32::default(); 4];
+                    for j in 0..4 {
+                        let p = 32 * group + 8 * j + lane;
+                        x[j] = ComplexF32 { real: scratch[p], imag: scratch[p + 4] };
+                        if group != 0 && j != 0 {
+                            x[j] = Self::rotate(x[j], j - 1, group);
+                        }
+                    }
+                    let y = Self::butterfly(x);
+                    for j in 0..4 {
+                        let p = 32 * group + 8 * j + lane;
+                        scratch[p] = y[j].real;
+                        scratch[p + 4] = y[j].imag;
+                    }
                 }
             }
         }
         const REVERSE2: [usize; 4] = [0, 2, 1, 3];
         for group in 0..4 {
             for lane in 0..4 {
-                let mut x = [ComplexF32::default(); 4];
-                for j in 0..4 {
-                    let p = 32 * group + 8 * lane + j;
-                    x[j] = ComplexF32 { real: scratch[p], imag: scratch[p + 4] };
-                    if j != 0 {
-                        x[j] = Self::rotate(x[j], j - 1, 4 * group + lane);
-                    }
-                }
+                let p0 = 32 * group + 8 * lane;
+                let tw = 4 * group + lane;
+                let x = [
+                    ComplexF32 { real: scratch[p0], imag: scratch[p0 + 4] },
+                    Self::rotate(ComplexF32 { real: scratch[p0 + 1], imag: scratch[p0 + 5] }, 0, tw),
+                    Self::rotate(ComplexF32 { real: scratch[p0 + 2], imag: scratch[p0 + 6] }, 1, tw),
+                    Self::rotate(ComplexF32 { real: scratch[p0 + 3], imag: scratch[p0 + 7] }, 2, tw),
+                ];
                 let y = Self::butterfly(x);
                 let base = REVERSE2[group] + 4 * REVERSE2[lane];
-                for j in 0..4 {
-                    data[base + 16 * REVERSE2[j]] = y[j];
-                }
+                data[base] = y[0];
+                data[base + 32] = y[1];
+                data[base + 16] = y[2];
+                data[base + 48] = y[3];
             }
         }
     }
@@ -189,8 +301,8 @@ impl SurroundPhase {
                     let x = if tap < Self::HISTORY_SLOTS { self.low_history[tap] } else { low };
                     let re = PHASE_REAL[tap];
                     let im = PHASE_IMAG[tap];
-                    real = (-x.imag).mul_add(im, x.real.mul_add(re, real));
-                    imag = x.real.mul_add(im, x.imag.mul_add(re, imag));
+                    real = fma_f32(-x.imag, im, fma_f32(x.real, re, real));
+                    imag = fma_f32(x.real, im, fma_f32(x.imag, re, imag));
                 }
                 slot[0] = ComplexF32 { real: real + real, imag: imag + imag };
             }
@@ -205,39 +317,133 @@ impl SurroundPhase {
 }
 
 /// 对应 `0x3a0b50`：实系数矩阵乘以复数 QMF 下混子带（首声道先乘，其余声道融合乘加，末乘 16）。
-pub fn upmix_slot(channels: &[QmfSlot], matrix: &ParameterMatrix) -> Result<QmfSlot> {
+#[inline]
+pub fn upmix_slot_into(channels: &[QmfSlot], matrix: &ParameterMatrix, output: &mut QmfSlot) -> Result<()> {
     const MATRIX_SCALE: f32 = 16.0;
-    if channels.len() != 5 && channels.len() != 7 {
-        return fail(
+    match channels.len() {
+        5 => {
+            let c0 = &channels[0];
+            let c1 = &channels[1];
+            let c2 = &channels[2];
+            let c3 = &channels[3];
+            let c4 = &channels[4];
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            unsafe {
+                let scale = f32x4_splat(MATRIX_SCALE);
+                for bin in 0..QMF_BLOCK_SAMPLES {
+                    let index = QMF_PARAMETER_BAND[bin] * MAX_DOWNMIX_CHANNELS;
+                    let mut acc = f32x4_mul(load_c32(c0.as_ptr().add(bin)), f32x4_splat(matrix[index]));
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 1])), f64x2_promote_low_f32x4(load_c32(c1.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 2])), f64x2_promote_low_f32x4(load_c32(c2.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 3])), f64x2_promote_low_f32x4(load_c32(c3.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 4])), f64x2_promote_low_f32x4(load_c32(c4.as_ptr().add(bin))), acc);
+                    store_c32(output.as_mut_ptr().add(bin), f32x4_mul(acc, scale));
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                for bin in 0..QMF_BLOCK_SAMPLES {
+                    let index = QMF_PARAMETER_BAND[bin] * MAX_DOWNMIX_CHANNELS;
+                    let m0 = matrix[index];
+                    let m1 = matrix[index + 1];
+                    let m2 = matrix[index + 2];
+                    let m3 = matrix[index + 3];
+                    let m4 = matrix[index + 4];
+                    let mut real = c0[bin].real * m0;
+                    let mut imag = c0[bin].imag * m0;
+                    real = fma_f32(m1, c1[bin].real, real);
+                    imag = fma_f32(m1, c1[bin].imag, imag);
+                    real = fma_f32(m2, c2[bin].real, real);
+                    imag = fma_f32(m2, c2[bin].imag, imag);
+                    real = fma_f32(m3, c3[bin].real, real);
+                    imag = fma_f32(m3, c3[bin].imag, imag);
+                    real = fma_f32(m4, c4[bin].real, real);
+                    imag = fma_f32(m4, c4[bin].imag, imag);
+                    output[bin] = ComplexF32 { real: real * MATRIX_SCALE, imag: imag * MATRIX_SCALE };
+                }
+            }
+            Ok(())
+        }
+        7 => {
+            let c0 = &channels[0];
+            let c1 = &channels[1];
+            let c2 = &channels[2];
+            let c3 = &channels[3];
+            let c4 = &channels[4];
+            let c5 = &channels[5];
+            let c6 = &channels[6];
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            unsafe {
+                let scale = f32x4_splat(MATRIX_SCALE);
+                for bin in 0..QMF_BLOCK_SAMPLES {
+                    let index = QMF_PARAMETER_BAND[bin] * MAX_DOWNMIX_CHANNELS;
+                    let mut acc = f32x4_mul(load_c32(c0.as_ptr().add(bin)), f32x4_splat(matrix[index]));
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 1])), f64x2_promote_low_f32x4(load_c32(c1.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 2])), f64x2_promote_low_f32x4(load_c32(c2.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 3])), f64x2_promote_low_f32x4(load_c32(c3.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 4])), f64x2_promote_low_f32x4(load_c32(c4.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 5])), f64x2_promote_low_f32x4(load_c32(c5.as_ptr().add(bin))), acc);
+                    acc = fma_f32x2(f64x2_splat(f64::from(matrix[index + 6])), f64x2_promote_low_f32x4(load_c32(c6.as_ptr().add(bin))), acc);
+                    store_c32(output.as_mut_ptr().add(bin), f32x4_mul(acc, scale));
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                for bin in 0..QMF_BLOCK_SAMPLES {
+                    let index = QMF_PARAMETER_BAND[bin] * MAX_DOWNMIX_CHANNELS;
+                    let m0 = matrix[index];
+                    let m1 = matrix[index + 1];
+                    let m2 = matrix[index + 2];
+                    let m3 = matrix[index + 3];
+                    let m4 = matrix[index + 4];
+                    let m5 = matrix[index + 5];
+                    let m6 = matrix[index + 6];
+                    let mut real = c0[bin].real * m0;
+                    let mut imag = c0[bin].imag * m0;
+                    real = fma_f32(m1, c1[bin].real, real);
+                    imag = fma_f32(m1, c1[bin].imag, imag);
+                    real = fma_f32(m2, c2[bin].real, real);
+                    imag = fma_f32(m2, c2[bin].imag, imag);
+                    real = fma_f32(m3, c3[bin].real, real);
+                    imag = fma_f32(m3, c3[bin].imag, imag);
+                    real = fma_f32(m4, c4[bin].real, real);
+                    imag = fma_f32(m4, c4[bin].imag, imag);
+                    real = fma_f32(m5, c5[bin].real, real);
+                    imag = fma_f32(m5, c5[bin].imag, imag);
+                    real = fma_f32(m6, c6[bin].real, real);
+                    imag = fma_f32(m6, c6[bin].imag, imag);
+                    output[bin] = ComplexF32 { real: real * MATRIX_SCALE, imag: imag * MATRIX_SCALE };
+                }
+            }
+            Ok(())
+        }
+        _ => fail(
             ErrorKind::InvalidArgument,
             "joc_dec",
             "JOC needs five or seven downmix channels",
-        );
+        ),
     }
+}
+
+pub fn upmix_slot(channels: &[QmfSlot], matrix: &ParameterMatrix) -> Result<QmfSlot> {
     let mut output = [ComplexF32::default(); QMF_BLOCK_SAMPLES];
-    for bin in 0..QMF_BLOCK_SAMPLES {
-        let index = QMF_PARAMETER_BAND[bin] * MAX_DOWNMIX_CHANNELS;
-        let mut real = channels[0][bin].real * matrix[index];
-        let mut imag = channels[0][bin].imag * matrix[index];
-        for c in 1..channels.len() {
-            real = matrix[index + c].mul_add(channels[c][bin].real, real);
-            imag = matrix[index + c].mul_add(channels[c][bin].imag, imag);
-        }
-        output[bin] = ComplexF32 { real: real * MATRIX_SCALE, imag: imag * MATRIX_SCALE };
-    }
+    upmix_slot_into(channels, matrix, &mut output)?;
     Ok(output)
 }
 
 /// 对前后两帧矩阵按权重线性插值后上混。
 ///
 /// 保持原生向量主体（融合乘加）与末尾标量尾段（5 声道末 3 项 / 7 声道末 1 项独立乘减）的舍入差异。
-pub fn upmix_interpolated_slot(
+#[inline]
+pub fn upmix_interpolated_slot_into(
     channels: &[QmfSlot],
     previous: &ParameterMatrix,
     current: &ParameterMatrix,
     weight: f32,
-) -> Result<QmfSlot> {
-    if channels.len() != 5 && channels.len() != 7 {
+    output: &mut QmfSlot,
+) -> Result<()> {
+    let ch = channels.len();
+    if ch != 5 && ch != 7 {
         return fail(
             ErrorKind::InvalidArgument,
             "joc_dec",
@@ -246,12 +452,12 @@ pub fn upmix_interpolated_slot(
     }
     let mut interpolated = [0.0f32; PARAMETER_BANDS * MAX_DOWNMIX_CHANNELS];
     let old_weight = -(weight - 1.0f32);
-    let vector_count = (PARAMETER_BANDS * channels.len()) & !3usize;
+    let vector_count = (PARAMETER_BANDS * ch) & !3usize;
     for b in 0..PARAMETER_BANDS {
-        for c in 0..channels.len() {
+        for c in 0..ch {
             let i = b * MAX_DOWNMIX_CHANNELS + c;
-            if b * channels.len() + c < vector_count {
-                interpolated[i] = weight.mul_add(current[i], old_weight * previous[i]);
+            if b * ch + c < vector_count {
+                interpolated[i] = fma_f32(weight, current[i], old_weight * previous[i]);
             } else {
                 let now = weight * current[i];
                 let old = (weight - 1.0f32) * previous[i];
@@ -259,7 +465,18 @@ pub fn upmix_interpolated_slot(
             }
         }
     }
-    upmix_slot(channels, &interpolated)
+    upmix_slot_into(channels, &interpolated, output)
+}
+
+pub fn upmix_interpolated_slot(
+    channels: &[QmfSlot],
+    previous: &ParameterMatrix,
+    current: &ParameterMatrix,
+    weight: f32,
+) -> Result<QmfSlot> {
+    let mut output = [ComplexF32::default(); QMF_BLOCK_SAMPLES];
+    upmix_interpolated_slot_into(channels, previous, current, weight, &mut output)?;
+    Ok(output)
 }
 
 /// QMF 分析多相滤波阶段（不含调制与 FFT）。
@@ -289,32 +506,61 @@ impl QmfAnalysisPolyphase {
 
     pub fn process(&mut self, input: &QmfTimeBlock) -> QmfModulationBlock {
         let mut output = [0.0f32; 2 * QMF_BLOCK_SAMPLES];
-        for n in 0..QMF_BLOCK_SAMPLES {
-            let mut even = self.history[self.oldest][n] * ANALYSIS_P5[n];
-            let mut odd = self.history[(self.oldest + 1) % Self::HISTORY_BLOCKS][n]
-                * ANALYSIS_P5[QMF_BLOCK_SAMPLES + n];
-            let mut p = 2;
-            while p < Self::HISTORY_BLOCKS {
-                even = ANALYSIS_P5[p * QMF_BLOCK_SAMPLES + n].mul_add(
-                    self.history[(self.oldest + p) % Self::HISTORY_BLOCKS][n],
-                    even,
-                );
-                p += 2;
+        // 在内层循环外预计算 9 个环形缓冲下标，消除 576 次 `% 9` 整数除法
+        let o = self.oldest;
+        let idx = |p: usize| { let s = o + p; if s >= Self::HISTORY_BLOCKS { s - Self::HISTORY_BLOCKS } else { s } };
+        let h0 = &self.history[idx(0)];
+        let h1 = &self.history[idx(1)];
+        let h2 = &self.history[idx(2)];
+        let h3 = &self.history[idx(3)];
+        let h4 = &self.history[idx(4)];
+        let h5 = &self.history[idx(5)];
+        let h6 = &self.history[idx(6)];
+        let h7 = &self.history[idx(7)];
+        let h8 = &self.history[idx(8)];
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        unsafe {
+            let p_ptr = ANALYSIS_P5.as_ptr();
+            let mut n = 0usize;
+            while n < QMF_BLOCK_SAMPLES {
+                let mut even = f32x4_mul(v128_load64_zero(h0.as_ptr().add(n) as *const u64), v128_load64_zero(p_ptr.add(n) as *const u64));
+                let mut odd = f32x4_mul(v128_load64_zero(h1.as_ptr().add(n) as *const u64), v128_load64_zero(p_ptr.add(QMF_BLOCK_SAMPLES + n) as *const u64));
+                even = fma_pair(v128_load64_zero(p_ptr.add(2 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h2.as_ptr().add(n) as *const u64), even);
+                even = fma_pair(v128_load64_zero(p_ptr.add(4 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h4.as_ptr().add(n) as *const u64), even);
+                even = fma_pair(v128_load64_zero(p_ptr.add(6 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h6.as_ptr().add(n) as *const u64), even);
+                even = fma_pair(v128_load64_zero(p_ptr.add(8 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h8.as_ptr().add(n) as *const u64), even);
+                odd = fma_pair(v128_load64_zero(p_ptr.add(3 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h3.as_ptr().add(n) as *const u64), odd);
+                odd = fma_pair(v128_load64_zero(p_ptr.add(5 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h5.as_ptr().add(n) as *const u64), odd);
+                odd = fma_pair(v128_load64_zero(p_ptr.add(7 * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(h7.as_ptr().add(n) as *const u64), odd);
+                odd = fma_pair(v128_load64_zero(p_ptr.add(Self::HISTORY_BLOCKS * QMF_BLOCK_SAMPLES + n) as *const u64), v128_load64_zero(input.as_ptr().add(n) as *const u64), odd);
+                let out0 = 2 * (QMF_BLOCK_SAMPLES - 1 - n);
+                let out1 = 2 * (QMF_BLOCK_SAMPLES - 2 - n);
+                output[out0] = f32x4_extract_lane::<0>(odd);
+                output[out0 + 1] = f32x4_extract_lane::<0>(even);
+                output[out1] = f32x4_extract_lane::<1>(odd);
+                output[out1 + 1] = f32x4_extract_lane::<1>(even);
+                n += 2;
             }
-            let mut p = 3;
-            while p < Self::HISTORY_BLOCKS {
-                odd = ANALYSIS_P5[p * QMF_BLOCK_SAMPLES + n].mul_add(
-                    self.history[(self.oldest + p) % Self::HISTORY_BLOCKS][n],
-                    odd,
-                );
-                p += 2;
-            }
-            odd = ANALYSIS_P5[Self::HISTORY_BLOCKS * QMF_BLOCK_SAMPLES + n].mul_add(input[n], odd);
-            output[2 * (QMF_BLOCK_SAMPLES - 1 - n)] = odd;
-            output[2 * (QMF_BLOCK_SAMPLES - 1 - n) + 1] = even;
         }
-        self.history[self.oldest] = *input;
-        self.oldest = (self.oldest + 1) % Self::HISTORY_BLOCKS;
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        {
+            for n in 0..QMF_BLOCK_SAMPLES {
+                let mut even = h0[n] * ANALYSIS_P5[n];
+                let mut odd = h1[n] * ANALYSIS_P5[QMF_BLOCK_SAMPLES + n];
+                even = fma_f32(ANALYSIS_P5[2 * QMF_BLOCK_SAMPLES + n], h2[n], even);
+                even = fma_f32(ANALYSIS_P5[4 * QMF_BLOCK_SAMPLES + n], h4[n], even);
+                even = fma_f32(ANALYSIS_P5[6 * QMF_BLOCK_SAMPLES + n], h6[n], even);
+                even = fma_f32(ANALYSIS_P5[8 * QMF_BLOCK_SAMPLES + n], h8[n], even);
+                odd = fma_f32(ANALYSIS_P5[3 * QMF_BLOCK_SAMPLES + n], h3[n], odd);
+                odd = fma_f32(ANALYSIS_P5[5 * QMF_BLOCK_SAMPLES + n], h5[n], odd);
+                odd = fma_f32(ANALYSIS_P5[7 * QMF_BLOCK_SAMPLES + n], h7[n], odd);
+                odd = fma_f32(ANALYSIS_P5[Self::HISTORY_BLOCKS * QMF_BLOCK_SAMPLES + n], input[n], odd);
+                output[2 * (QMF_BLOCK_SAMPLES - 1 - n)] = odd;
+                output[2 * (QMF_BLOCK_SAMPLES - 1 - n) + 1] = even;
+            }
+        }
+        self.history[o] = *input;
+        self.oldest = if o + 1 == Self::HISTORY_BLOCKS { 0 } else { o + 1 };
         output
     }
 }
@@ -342,22 +588,75 @@ impl QmfSynthesisPolyphase {
         self.history = [[0.0; QMF_BLOCK_SAMPLES]; Self::HISTORY_BLOCKS];
     }
 
-    pub fn process(&mut self, input: &QmfModulationBlock) -> QmfTimeBlock {
+    pub fn process_split(&mut self, even: &QmfTimeBlock, odd: &QmfTimeBlock) -> QmfTimeBlock {
         let mut output = [0.0f32; QMF_BLOCK_SAMPLES];
-        for n in 0..QMF_BLOCK_SAMPLES {
-            let even = input[2 * n];
-            let odd = input[2 * n + 1];
-            let value = SYNTHESIS_P5[n].mul_add(even, self.history[0][n]);
-            output[n] = value + value;
-            for p in 0..(Self::HISTORY_BLOCKS - 1) {
-                let sample = if (p & 1) != 0 { even } else { odd };
-                self.history[p][n] = SYNTHESIS_P5[(p + 1) * QMF_BLOCK_SAMPLES + n]
-                    .mul_add(sample, self.history[p + 1][n]);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        unsafe {
+            let p_ptr = SYNTHESIS_P5.as_ptr();
+            let h = &mut self.history;
+            let mut n = 0usize;
+            while n < QMF_BLOCK_SAMPLES {
+                let ev = v128_load64_zero(even.as_ptr().add(n) as *const u64);
+                let od = v128_load64_zero(odd.as_ptr().add(n) as *const u64);
+                let ev_d = f64x2_promote_low_f32x4(ev);
+                let od_d = f64x2_promote_low_f32x4(od);
+                let val = fma_f32x2(
+                    f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(n) as *const u64)),
+                    ev_d,
+                    v128_load64_zero(h[0].as_ptr().add(n) as *const u64),
+                );
+                v128_store64_lane::<0>(f32x4_add(val, val), output.as_mut_ptr().add(n) as *mut u64);
+
+                let r0 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(QMF_BLOCK_SAMPLES + n) as *const u64)), od_d, v128_load64_zero(h[1].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r0, h[0].as_mut_ptr().add(n) as *mut u64);
+                let r1 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(2 * QMF_BLOCK_SAMPLES + n) as *const u64)), ev_d, v128_load64_zero(h[2].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r1, h[1].as_mut_ptr().add(n) as *mut u64);
+                let r2 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(3 * QMF_BLOCK_SAMPLES + n) as *const u64)), od_d, v128_load64_zero(h[3].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r2, h[2].as_mut_ptr().add(n) as *mut u64);
+                let r3 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(4 * QMF_BLOCK_SAMPLES + n) as *const u64)), ev_d, v128_load64_zero(h[4].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r3, h[3].as_mut_ptr().add(n) as *mut u64);
+                let r4 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(5 * QMF_BLOCK_SAMPLES + n) as *const u64)), od_d, v128_load64_zero(h[5].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r4, h[4].as_mut_ptr().add(n) as *mut u64);
+                let r5 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(6 * QMF_BLOCK_SAMPLES + n) as *const u64)), ev_d, v128_load64_zero(h[6].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r5, h[5].as_mut_ptr().add(n) as *mut u64);
+                let r6 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(7 * QMF_BLOCK_SAMPLES + n) as *const u64)), od_d, v128_load64_zero(h[7].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r6, h[6].as_mut_ptr().add(n) as *mut u64);
+                let r7 = fma_f32x2(f64x2_promote_low_f32x4(v128_load64_zero(p_ptr.add(8 * QMF_BLOCK_SAMPLES + n) as *const u64)), ev_d, v128_load64_zero(h[8].as_ptr().add(n) as *const u64));
+                v128_store64_lane::<0>(r7, h[7].as_mut_ptr().add(n) as *mut u64);
+                let r8 = f32x4_mul(od, v128_load64_zero(p_ptr.add(9 * QMF_BLOCK_SAMPLES + n) as *const u64));
+                v128_store64_lane::<0>(r8, h[8].as_mut_ptr().add(n) as *mut u64);
+                n += 2;
             }
-            self.history[Self::HISTORY_BLOCKS - 1][n] =
-                odd * SYNTHESIS_P5[Self::HISTORY_BLOCKS * QMF_BLOCK_SAMPLES + n];
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        {
+            for n in 0..QMF_BLOCK_SAMPLES {
+                let ev = even[n];
+                let od = odd[n];
+                let value = fma_f32(SYNTHESIS_P5[n], ev, self.history[0][n]);
+                output[n] = value + value;
+                self.history[0][n] = fma_f32(SYNTHESIS_P5[QMF_BLOCK_SAMPLES + n], od, self.history[1][n]);
+                self.history[1][n] = fma_f32(SYNTHESIS_P5[2 * QMF_BLOCK_SAMPLES + n], ev, self.history[2][n]);
+                self.history[2][n] = fma_f32(SYNTHESIS_P5[3 * QMF_BLOCK_SAMPLES + n], od, self.history[3][n]);
+                self.history[3][n] = fma_f32(SYNTHESIS_P5[4 * QMF_BLOCK_SAMPLES + n], ev, self.history[4][n]);
+                self.history[4][n] = fma_f32(SYNTHESIS_P5[5 * QMF_BLOCK_SAMPLES + n], od, self.history[5][n]);
+                self.history[5][n] = fma_f32(SYNTHESIS_P5[6 * QMF_BLOCK_SAMPLES + n], ev, self.history[6][n]);
+                self.history[6][n] = fma_f32(SYNTHESIS_P5[7 * QMF_BLOCK_SAMPLES + n], od, self.history[7][n]);
+                self.history[7][n] = fma_f32(SYNTHESIS_P5[8 * QMF_BLOCK_SAMPLES + n], ev, self.history[8][n]);
+                self.history[8][n] = od * SYNTHESIS_P5[9 * QMF_BLOCK_SAMPLES + n];
+            }
         }
         output
+    }
+
+    pub fn process(&mut self, input: &QmfModulationBlock) -> QmfTimeBlock {
+        let mut even = [0.0f32; QMF_BLOCK_SAMPLES];
+        let mut odd = [0.0f32; QMF_BLOCK_SAMPLES];
+        for n in 0..QMF_BLOCK_SAMPLES {
+            even[n] = input[2 * n];
+            odd[n] = input[2 * n + 1];
+        }
+        self.process_split(&even, &odd)
     }
 }
 
@@ -411,16 +710,17 @@ impl QmfBank {
         }
         // 原生合成路径同样使用正向 FFT。
         QmfFft64::transform(&mut work, false);
-        let mut time = [0.0f32; 2 * QMF_BLOCK_SAMPLES];
+        let mut even = [0.0f32; QMF_BLOCK_SAMPLES];
+        let mut odd = [0.0f32; QMF_BLOCK_SAMPLES];
         for n in 0..QMF_BLOCK_SAMPLES {
             let a = MODULATION[2 * n];
             let b = MODULATION[2 * n + 1];
             let real = b * work[n].real + a * work[n].imag;
             let imag = b * work[n].imag - a * work[n].real;
-            time[2 * n] = real + real;
-            time[2 * n + 1] = imag + imag;
+            even[n] = real + real;
+            odd[n] = imag + imag;
         }
-        self.synthesis.process(&time)
+        self.synthesis.process_split(&even, &odd)
     }
 }
 
@@ -521,28 +821,30 @@ impl MatrixSchedule {
                     let idx = usize::from(o.update_count == 2 && self.slot >= o.positions[1]);
                     &o.matrix[idx]
                 };
-                objects[i] = upmix_slot(downmix, selected)?;
+                upmix_slot_into(downmix, selected, &mut objects[i])?;
             } else {
                 let interval = FRAME_SLOTS / o.update_count;
                 let threshold = interval - 1;
                 let step = (1.0f64 / (interval as f64)) as f32;
                 if self.slot < threshold && self.previous_active[i] {
-                    objects[i] = upmix_interpolated_slot(
+                    upmix_interpolated_slot_into(
                         downmix,
                         &self.previous[i],
                         &o.matrix[0],
                         step * ((self.slot + 1) as f32),
+                        &mut objects[i],
                     )?;
                 } else if self.slot <= threshold {
-                    objects[i] = upmix_slot(downmix, &o.matrix[0])?;
+                    upmix_slot_into(downmix, &o.matrix[0], &mut objects[i])?;
                 } else if self.slot > 2 * threshold {
-                    objects[i] = upmix_slot(downmix, &o.matrix[1])?;
+                    upmix_slot_into(downmix, &o.matrix[1], &mut objects[i])?;
                 } else {
-                    objects[i] = upmix_interpolated_slot(
+                    upmix_interpolated_slot_into(
                         downmix,
                         &o.matrix[0],
                         &o.matrix[1],
                         step * ((self.slot - threshold) as f32),
+                        &mut objects[i],
                     )?;
                 }
             }
@@ -740,6 +1042,22 @@ impl JocPcmReconstructor {
         Ok(output)
     }
 
+    /// 对应 `jocd_process_one_frame` 输入状态 7（且前序为对象态 1）：保持上一帧矩阵并继续 QMF/相位/延迟历史（零分配版本）。
+    pub fn process_retained_into(&mut self, base: &[f32], output: &mut [f32]) -> Result<usize> {
+        if self.retained_blocks >= RECOVERY_BOUNDARY_BLOCKS {
+            return fail(
+                ErrorKind::State,
+                "joc_dec",
+                "JOC prolonged metadata loss needs the base transition renderer",
+            );
+        }
+        let object_count = self.schedule.retained_frame()?.object_count;
+        let out_channels = self.process_frame_impl(None, Some(base), base.len(), Some(output))?;
+        self.retained_blocks += 6;
+        debug_assert_eq!(out_channels, object_count + 1);
+        Ok(out_channels)
+    }
+
     /// 对应 `jocd_process_one_frame` 输入状态 7（且前序为对象态 1）：保持上一帧矩阵并继续 QMF/相位/延迟历史。
     ///
     /// 最多保持 5 帧（30 个 256 样本块），第 6 帧须由恢复状态机切入模式 3 基础过渡。
@@ -753,8 +1071,7 @@ impl JocPcmReconstructor {
         }
         let object_count = self.schedule.retained_frame()?.object_count;
         let mut output = vec![0.0f32; (object_count + 1) * FRAME_SAMPLES];
-        self.process_frame_impl(None, Some(base), base.len(), Some(&mut output))?;
-        self.retained_blocks += 6;
+        self.process_retained_into(base, &mut output)?;
         Ok(output)
     }
 

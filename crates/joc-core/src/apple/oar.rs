@@ -33,9 +33,9 @@ pub fn trim_power(db: f32) -> Result<f32> {
     let integral = value.floor();
     let fraction = value - integral;
     let square = fraction * fraction;
-    let linear = fraction.mul_add(0.6862793, 1.0);
-    let quadratic = square.mul_add(0.25482178, linear);
-    Ok(ldexp_f32((fraction * square).mul_add(0.058898926, quadratic), integral as i32))
+    let linear = fraction * 0.6862793 + 1.0;
+    let quadratic = square * 0.25482178 + linear;
+    Ok(ldexp_f32((fraction * square) * 0.058898926 + quadratic, integral as i32))
 }
 
 fn manual_trim_gain(position: Position, trim_db: [f32; 3]) -> Result<f32> {
@@ -769,13 +769,13 @@ fn accumulate_block(object: &[f32], speaker: &mut [f32], gain: &mut GainState) {
         for i in 0..size {
             let step = ((i as f32) / (size as f32)) * gain.delta_per_block;
             let value = gain.current + step;
-            speaker[i] = object[i].mul_add(value, speaker[i]);
+            speaker[i] += object[i] * value;
         }
         gain.current += gain.delta_per_block;
         gain.remaining_blocks -= 1;
     } else {
         for i in 0..size {
-            speaker[i] = object[i].mul_add(gain.target, speaker[i]);
+            speaker[i] += object[i] * gain.target;
         }
         gain.current = gain.target;
     }
@@ -859,13 +859,23 @@ impl OutputLimiter {
         }
         let current = self.gain * (1.0 / 256.0);
         let previous = old_gain * (1.0 / 256.0);
-        for (i, sample) in planar.iter_mut().enumerate() {
-            let value = self.delay[i];
-            self.delay[i] = *sample;
-            let slot = i % RENDER_BLOCK_SAMPLES;
-            let window = Self::WINDOW_Q15[slot] as f32 / 32768.0;
-            let reverse = Self::WINDOW_Q15[RENDER_BLOCK_SAMPLES - 1 - slot] as f32 / 32768.0;
-            *sample = window.mul_add(value * current, (value * previous) * reverse) * 256.0;
+        let mut win_f = [0.0f32; RENDER_BLOCK_SAMPLES];
+        for i in 0..RENDER_BLOCK_SAMPLES {
+            win_f[i] = Self::WINDOW_Q15[i] as f32 * (1.0 / 32768.0);
+        }
+        // 按声道主序遍历，消除 `% 32` 并利于 SIMD 向量化
+        let mut offset = 0usize;
+        while offset + RENDER_BLOCK_SAMPLES <= planar.len() {
+            let delay_ch = &mut self.delay[offset..offset + RENDER_BLOCK_SAMPLES];
+            let out_ch = &mut planar[offset..offset + RENDER_BLOCK_SAMPLES];
+            for slot in 0..RENDER_BLOCK_SAMPLES {
+                let value = delay_ch[slot];
+                delay_ch[slot] = out_ch[slot];
+                let window = win_f[slot];
+                let reverse = win_f[RENDER_BLOCK_SAMPLES - 1 - slot];
+                out_ch[slot] = (window * (value * current) + (value * previous) * reverse) * 256.0;
+            }
+            offset += RENDER_BLOCK_SAMPLES;
         }
     }
 }
@@ -1166,7 +1176,8 @@ impl SpeakerPcmRenderer {
         }
         output.fill(0.0);
         let ramp = ramp_blocks(selected.update.remaining_samples);
-        let mut targets = vec![0.0f32; self.outputs];
+        let mut targets = [0.0f32; 16];
+        debug_assert!(self.outputs <= targets.len());
 
         for signal in 0..render_signals {
             let assignment = packet.signals[signal];
@@ -1208,7 +1219,7 @@ impl SpeakerPcmRenderer {
                 } else {
                     self.objects.gains(object, &trim, bypass, false)?
                 };
-                targets.copy_from_slice(&computed);
+                targets[..self.outputs].copy_from_slice(&computed);
             } else {
                 for spk in 0..self.outputs {
                     targets[spk] = self.gains[signal][spk].target;

@@ -413,19 +413,50 @@ pub fn pack_protected_base(frame: &[u8], excluded: &[ExcludedBits]) -> Result<Ve
 
     let mut output = vec![0u8; frame.len()];
     let mut written = 0usize;
-    let mut range_idx = 0usize;
     let mut bit = 0usize;
-    while bit < total_bits {
-        if range_idx < ranges.len() && bit == ranges[range_idx].first {
-            bit = ranges[range_idx].last + 1;
-            range_idx += 1;
-            continue;
+    // 按保留区间整段搬运（字节对齐时直接 copy_from_slice，非对齐时按字节移位），替代逐比特循环
+    let mut copy_span = |mut src: usize, end: usize| {
+        if src >= end {
+            return;
         }
-        let value = (frame[bit >> 3] >> (7 - (bit & 7))) & 1;
-        output[written >> 3] |= value << (7 - (written & 7));
-        written += 1;
-        bit += 1;
+        // 先逐位补齐到写对齐或源对齐
+        while src < end && ((written & 7) != 0) {
+            let value = (frame[src >> 3] >> (7 - (src & 7))) & 1;
+            output[written >> 3] |= value << (7 - (written & 7));
+            written += 1;
+            src += 1;
+        }
+        let rem = end - src;
+        let full_bytes = rem >> 3;
+        if full_bytes > 0 {
+            let dst_byte = written >> 3;
+            let src_byte = src >> 3;
+            let shift = src & 7;
+            if shift == 0 {
+                output[dst_byte..dst_byte + full_bytes]
+                    .copy_from_slice(&frame[src_byte..src_byte + full_bytes]);
+            } else {
+                let rshift = 8 - shift;
+                for i in 0..full_bytes {
+                    output[dst_byte + i] =
+                        (frame[src_byte + i] << shift) | (frame[src_byte + i + 1] >> rshift);
+                }
+            }
+            src += full_bytes << 3;
+            written += full_bytes << 3;
+        }
+        while src < end {
+            let value = (frame[src >> 3] >> (7 - (src & 7))) & 1;
+            output[written >> 3] |= value << (7 - (written & 7));
+            written += 1;
+            src += 1;
+        }
+    };
+    for range in &ranges {
+        copy_span(bit, range.first);
+        bit = range.last + 1;
     }
+    copy_span(bit, total_bits);
 
     let words = (written / WORD_BITS) + usize::from((written % WORD_BITS) >= HALF_WORD_BITS);
     output.resize(words * 2, 0);

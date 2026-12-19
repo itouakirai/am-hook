@@ -78,6 +78,77 @@ pub struct AppleBinauralIrDataset {
     /// 每个存储记录的 `[ear0(length), ear1(length)]` 原始 `i16` 系数
     coeffs: Vec<i16>,
     triangles: Vec<Triangle>,
+    /// 三角剖分球面加速网格（36×18，按三角形原始升序存储，与线性扫描严格等价）
+    tri_cell_offsets: Vec<u32>,
+    tri_cell_indices: Vec<u16>,
+}
+
+const TRI_AZ_BINS: usize = 36;
+const TRI_EL_BINS: usize = 18;
+
+#[inline]
+fn build_triangle_grid(azimuths: &[f32], elevations: &[f32], triangles: &[Triangle]) -> (Vec<u32>, Vec<u16>) {
+    let cell_count = TRI_AZ_BINS * TRI_EL_BINS;
+    let mut cells: Vec<Vec<u16>> = vec![Vec::new(); cell_count];
+    for (idx, t) in triangles.iter().enumerate() {
+        let mut min_el = 90.0f32;
+        let mut max_el = -90.0f32;
+        let mut azs = [0.0f32; 3];
+        for (j, &v) in t.vertices.iter().enumerate() {
+            let el = elevations[v];
+            if el < min_el { min_el = el; }
+            if el > max_el { max_el = el; }
+            azs[j] = azimuths[v];
+        }
+        let el_lo = (((min_el - 2.0 + 90.0) / 10.0).floor() as isize).clamp(0, TRI_EL_BINS as isize - 1) as usize;
+        let el_hi = (((max_el + 2.0 + 90.0) / 10.0).floor() as isize).clamp(0, TRI_EL_BINS as isize - 1) as usize;
+        // 靠近极点或跨 0°/360° 经线的大跨度三角形保守放入整条纬带
+        let near_pole = min_el < -75.0 || max_el > 75.0;
+        let mut min_az = azs[0].min(azs[1]).min(azs[2]);
+        let mut max_az = azs[0].max(azs[1]).max(azs[2]);
+        let wrap = max_az - min_az > 180.0;
+        if near_pole {
+            for e in el_lo..=el_hi {
+                for a in 0..TRI_AZ_BINS {
+                    cells[e * TRI_AZ_BINS + a].push(idx as u16);
+                }
+            }
+        } else if wrap {
+            // 跨 0°/360°：把 >= 180 的角减去 360 再计算连续区间
+            min_az = 360.0;
+            max_az = -360.0;
+            for &az in &azs {
+                let s = if az >= 180.0 { az - 360.0 } else { az };
+                if s < min_az { min_az = s; }
+                if s > max_az { max_az = s; }
+            }
+            let a_lo = ((min_az - 2.0) / 10.0).floor() as isize;
+            let a_hi = ((max_az + 2.0) / 10.0).floor() as isize;
+            for e in el_lo..=el_hi {
+                for a in a_lo..=a_hi {
+                    let bin = a.rem_euclid(TRI_AZ_BINS as isize) as usize;
+                    cells[e * TRI_AZ_BINS + bin].push(idx as u16);
+                }
+            }
+        } else {
+            let a_lo = ((min_az - 2.0) / 10.0).floor() as isize;
+            let a_hi = ((max_az + 2.0) / 10.0).floor() as isize;
+            for e in el_lo..=el_hi {
+                for a in a_lo..=a_hi {
+                    let bin = a.rem_euclid(TRI_AZ_BINS as isize) as usize;
+                    cells[e * TRI_AZ_BINS + bin].push(idx as u16);
+                }
+            }
+        }
+    }
+    let mut offsets = Vec::with_capacity(cell_count + 1);
+    let mut indices = Vec::new();
+    offsets.push(0u32);
+    for c in cells {
+        indices.extend_from_slice(&c);
+        offsets.push(indices.len() as u32);
+    }
+    (offsets, indices)
 }
 
 pub struct ApplePack {
@@ -256,6 +327,12 @@ impl AppleBinauralIrDataset {
             }
         }
 
+        let (tri_cell_offsets, tri_cell_indices) = if !triangles.is_empty() {
+            build_triangle_grid(&azimuths, &elevations, &triangles)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
         Ok(Self {
             length,
             modeling_delay,
@@ -269,6 +346,8 @@ impl AppleBinauralIrDataset {
             delays,
             coeffs,
             triangles,
+            tri_cell_offsets,
+            tri_cell_indices,
         })
     }
 
@@ -276,8 +355,68 @@ impl AppleBinauralIrDataset {
         self.length
     }
 
+    pub fn coord_count(&self) -> usize {
+        self.azimuths.len()
+    }
+
+    pub fn is_nearest_neighbor(&self) -> bool {
+        !self.az_linear && !self.el_linear && self.triangles.is_empty()
+    }
+
+    /// 若数据集采用最近邻查表（如 Apple BRIR 72 格点），直接返回匹配的坐标索引。
+    pub fn nearest_record_index(&self, azimuth: f32, elevation: f32) -> Result<Option<usize>> {
+        if !self.is_nearest_neighbor() {
+            return Ok(None);
+        }
+        if !azimuth.is_finite() || !elevation.is_finite() {
+            return fail(ErrorKind::InvalidArgument, "apple", "Nonfinite IR query direction");
+        }
+        let az = wrap_azimuth(azimuth);
+        let mut lo = -1000.0f32;
+        let mut hi = 1000.0f32;
+        for &el in &self.elevations {
+            if el <= elevation { lo = lo.max(el); }
+            if el >= elevation { hi = hi.min(el); }
+        }
+        if lo == -1000.0 { lo = hi; }
+        if hi == 1000.0 { hi = lo; }
+        let pick_el = if elevation - lo <= hi - elevation { lo } else { hi };
+        let mut below = 361.0f32;
+        let mut above = 361.0f32;
+        let mut l: Option<usize> = None;
+        let mut r: Option<usize> = None;
+        for i in 0..self.azimuths.len() {
+            if self.elevations[i] == pick_el {
+                let dl = wrap_azimuth(az - self.azimuths[i]);
+                let dr = wrap_azimuth(self.azimuths[i] - az);
+                if dl < below { below = dl; l = Some(i); }
+                if dr < above { above = dr; r = Some(i); }
+            }
+        }
+        match (l, r) {
+            (Some(l), Some(r)) => Ok(Some(if below <= above { l } else { r })),
+            _ => fail(ErrorKind::Render, "apple", "Empty coordinate ring"),
+        }
+    }
+
+    /// 解码指定坐标记录的双耳脉冲响应系数到调用方缓冲（零分配）。
+    pub fn evaluate_record_into(&self, record: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+        let len = self.length;
+        let scale = self.scale;
+        let sl = self.coeff_slice(record, 0);
+        let sr = self.coeff_slice(record, 1);
+        for j in 0..len {
+            out_l[j] = scale * f32::from(sl[j]);
+            out_r[j] = scale * f32::from(sr[j]);
+        }
+    }
+
     pub fn modeling_delay(&self) -> usize {
         self.modeling_delay
+    }
+
+    pub fn has_baked_delay(&self) -> bool {
+        self.baked_delay
     }
 
     pub fn maximum_directional_delay(&self) -> f32 {
@@ -333,6 +472,20 @@ impl AppleBinauralIrDataset {
     }
 
     pub fn evaluate_separate(&self, azimuth: f32, elevation: f32) -> Result<IrEvaluation> {
+        let mut out_l = vec![0.0f32; self.length];
+        let mut out_r = vec![0.0f32; self.length];
+        let delays = self.evaluate_separate_into(azimuth, elevation, &mut out_l, &mut out_r)?;
+        Ok(IrEvaluation { coefficients: [out_l, out_r], delays })
+    }
+
+    /// 零分配版本的双耳 IR 插值求值（使用球面网格加速三角剖分查询，与原线性扫描严格同序）。
+    pub fn evaluate_separate_into(
+        &self,
+        azimuth: f32,
+        elevation: f32,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) -> Result<[f32; 2]> {
         if !azimuth.is_finite() || !elevation.is_finite() {
             return fail(ErrorKind::InvalidArgument, "apple", "Nonfinite IR query direction");
         }
@@ -340,6 +493,7 @@ impl AppleBinauralIrDataset {
         let mut chosen = [0usize; 4];
         let mut weights = [0.0f32; 4];
         let eps = f64::from(f32::from_bits(0x3400_0000)); // 2^-23
+        let mut is_tri = false;
 
         if !self.triangles.is_empty() {
             let a = f64::from(az) * PI_F64 / 180.0;
@@ -349,37 +503,55 @@ impl AppleBinauralIrDataset {
                 (a.sin() * e.cos()) as f32,
                 e.sin() as f32,
             ];
-            let mut found = false;
-            for t in &self.triangles {
-                let mut w = [0.0f64; 3];
-                for j in 0..3 {
-                    w[j] = t.inverse[j][0] * f64::from(dir[0])
-                        + t.inverse[j][1] * f64::from(dir[1])
-                        + t.inverse[j][2] * f64::from(dir[2]);
-                }
-                if w[0] <= -eps || w[1] <= -eps || w[2] <= -eps {
-                    continue;
-                }
-                let mut total = 0.0f32;
-                for j in 0..3 {
-                    weights[j] = w[j] as f32;
-                    total += weights[j].abs();
-                }
+            let d0 = f64::from(dir[0]);
+            let d1 = f64::from(dir[1]);
+            let d2 = f64::from(dir[2]);
+            let try_tri = |t: &Triangle, chosen: &mut [usize; 4], weights: &mut [f32; 4]| -> Result<bool> {
+                let w0 = t.inverse[0][0] * d0 + t.inverse[0][1] * d1 + t.inverse[0][2] * d2;
+                if w0 <= -eps { return Ok(false); }
+                let w1 = t.inverse[1][0] * d0 + t.inverse[1][1] * d1 + t.inverse[1][2] * d2;
+                if w1 <= -eps { return Ok(false); }
+                let w2 = t.inverse[2][0] * d0 + t.inverse[2][1] * d1 + t.inverse[2][2] * d2;
+                if w2 <= -eps { return Ok(false); }
+                let wf = [w0 as f32, w1 as f32, w2 as f32];
+                let total = wf[0].abs() + wf[1].abs() + wf[2].abs();
                 if total == 0.0 {
                     return fail(ErrorKind::Render, "apple", "Zero triangle weights");
                 }
                 chosen[..3].copy_from_slice(&t.vertices);
-                for w in &mut weights[..3] {
-                    *w /= total;
-                }
                 chosen[3] = chosen[0];
+                weights[0] = wf[0] / total;
+                weights[1] = wf[1] / total;
+                weights[2] = wf[2] / total;
                 weights[3] = 0.0;
-                found = true;
-                break;
+                Ok(true)
+            };
+            let mut found = false;
+            if !self.tri_cell_offsets.is_empty() {
+                let ab = ((az / 10.0).floor() as isize).rem_euclid(TRI_AZ_BINS as isize) as usize;
+                let eb = (((elevation + 90.0) / 10.0).floor() as isize).clamp(0, TRI_EL_BINS as isize - 1) as usize;
+                let cell = eb * TRI_AZ_BINS + ab;
+                let start = self.tri_cell_offsets[cell] as usize;
+                let end = self.tri_cell_offsets[cell + 1] as usize;
+                for &ti in &self.tri_cell_indices[start..end] {
+                    if try_tri(&self.triangles[ti as usize], &mut chosen, &mut weights)? {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if !found {
+                for t in &self.triangles {
+                    if try_tri(t, &mut chosen, &mut weights)? {
+                        found = true;
+                        break;
+                    }
+                }
             }
             if !found {
                 return fail(ErrorKind::Render, "apple", "Direction outside triangulation");
             }
+            is_tri = true;
         } else {
             let mut lo = -1000.0f32;
             let mut hi = 1000.0f32;
@@ -443,31 +615,42 @@ impl AppleBinauralIrDataset {
             }
         }
 
-        let mut coefficients = [vec![0.0f32; self.length], vec![0.0f32; self.length]];
+        let len = self.length;
+        let scale = self.scale;
         let mut delays = [0.0f32; 2];
         for ear in 0..2usize {
-            let mut delay = 0.0f32;
-            let slices = [
-                self.coeff_slice(chosen[0], ear),
-                self.coeff_slice(chosen[1], ear),
-                self.coeff_slice(chosen[2], ear),
-                self.coeff_slice(chosen[3], ear),
-            ];
-            for i in 0..4 {
-                delay += weights[i] * self.delay_of(chosen[i], ear);
-            }
-            let out = &mut coefficients[ear];
-            let scale = self.scale;
-            for j in 0..self.length {
-                let mut value = 0.0f32;
-                for i in 0..4 {
-                    value += weights[i] * (scale * f32::from(slices[i][j]));
+            let out = if ear == 0 { &mut *out_l } else { &mut *out_r };
+            let s0 = self.coeff_slice(chosen[0], ear);
+            let s1 = self.coeff_slice(chosen[1], ear);
+            let s2 = self.coeff_slice(chosen[2], ear);
+            let w0 = weights[0] * scale;
+            let w1 = weights[1] * scale;
+            let w2 = weights[2] * scale;
+            if is_tri {
+                let delay = weights[0] * self.delay_of(chosen[0], ear)
+                    + weights[1] * self.delay_of(chosen[1], ear)
+                    + weights[2] * self.delay_of(chosen[2], ear);
+                delays[ear] = if self.baked_delay { 0.0 } else { delay.max(0.0) };
+                for j in 0..len {
+                    out[j] = w0 * f32::from(s0[j]) + w1 * f32::from(s1[j]) + w2 * f32::from(s2[j]);
                 }
-                out[j] = value;
+            } else {
+                let s3 = self.coeff_slice(chosen[3], ear);
+                let w3 = weights[3] * scale;
+                let delay = weights[0] * self.delay_of(chosen[0], ear)
+                    + weights[1] * self.delay_of(chosen[1], ear)
+                    + weights[2] * self.delay_of(chosen[2], ear)
+                    + weights[3] * self.delay_of(chosen[3], ear);
+                delays[ear] = if self.baked_delay { 0.0 } else { delay.max(0.0) };
+                for j in 0..len {
+                    out[j] = w0 * f32::from(s0[j])
+                        + w1 * f32::from(s1[j])
+                        + w2 * f32::from(s2[j])
+                        + w3 * f32::from(s3[j]);
+                }
             }
-            delays[ear] = if self.baked_delay { 0.0 } else { delay.max(0.0) };
         }
-        Ok(IrEvaluation { coefficients, delays })
+        Ok(delays)
     }
 }
 

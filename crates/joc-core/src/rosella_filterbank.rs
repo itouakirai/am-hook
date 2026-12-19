@@ -3,6 +3,8 @@
 //! Ported from JustOneCacophony (`rosella_filterbank.cpp` / `rosella_filterbank_tables.h`,
 //! MIT License, Copyright 2026 TheM14).  Roundtrip latency is 448 samples.
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32::*;
 use std::f64::consts::PI;
 
 use crate::binaural::Complex;
@@ -96,17 +98,48 @@ impl FftPlan {
                 data.swap(index, rev);
             }
         }
-        let mut stage = 0usize;
-        let mut length = 2usize;
-        while length <= count {
-            let table = &self.twiddle[self.stage_begin[stage]..];
+        // 特化首级（length == 2，旋转因子恒为 1 + 0i，免乘法且逐位一致）
+        {
             let mut start = 0usize;
             while start < count {
-                for offset in 0..length / 2 {
-                    let even = data[start + offset];
-                    let odd = c_mul(data[start + offset + length / 2], table[offset]);
-                    data[start + offset] = c_add(even, odd);
-                    data[start + offset + length / 2] = c_sub(even, odd);
+                let even = data[start];
+                let odd = data[start + 1];
+                data[start] = c_add(even, odd);
+                data[start + 1] = c_sub(even, odd);
+                start += 2;
+            }
+        }
+        let mut stage = 1usize;
+        let mut length = 4usize;
+        while length <= count {
+            let table = &self.twiddle[self.stage_begin[stage]..];
+            let half = length / 2;
+            let mut start = 0usize;
+            while start < count {
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                {
+                    for offset in 0..half {
+                        let e = data[start + offset];
+                        let o = data[start + offset + half];
+                        let w = table[offset];
+                        let even = f64x2(e.re, e.im);
+                        let t1 = f64x2_mul(f64x2(o.re, o.re), f64x2(w.re, w.im));
+                        let t2 = f64x2_mul(f64x2(o.im, o.im), f64x2(-w.im, w.re));
+                        let odd = f64x2_add(t1, t2);
+                        let a = f64x2_add(even, odd);
+                        let b = f64x2_sub(even, odd);
+                        data[start + offset] = Complex { re: f64x2_extract_lane::<0>(a), im: f64x2_extract_lane::<1>(a) };
+                        data[start + offset + half] = Complex { re: f64x2_extract_lane::<0>(b), im: f64x2_extract_lane::<1>(b) };
+                    }
+                }
+                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                {
+                    for offset in 0..half {
+                        let even = data[start + offset];
+                        let odd = c_mul(data[start + offset + half], table[offset]);
+                        data[start + offset] = c_add(even, odd);
+                        data[start + offset + half] = c_sub(even, odd);
+                    }
                 }
                 start += length;
             }
@@ -118,7 +151,10 @@ impl FftPlan {
 
 pub struct RosellaFilterbank {
     channels: usize,
-    prototype: [f64; 640],
+    /// 预转置并折叠系数 `0.5 * prototype * tap_sign(tap)` 的 `[QMF_TAPS][BANDS]` 表，便于连续向量化
+    analysis_proto: [[f64; BANDS]; QMF_TAPS],
+    /// 预转置并折叠系数 `prototype[(63 - band) * 10 + 9 - lag] * tap_sign(lag) * 2.0` 的 `[QMF_TAPS][BANDS]` 表
+    synthesis_proto: [[f64; BANDS]; QMF_TAPS],
     rotation: [Complex; 64],
     hybrid_kernel: [Complex; 22],
     fft64: FftPlan,
@@ -137,9 +173,17 @@ pub struct RosellaFilterbank {
 
 impl RosellaFilterbank {
     pub fn new(channels: usize) -> Self {
-        let mut prototype = [0.0f64; 640];
-        for i in 0..640 {
-            prototype[i] = f64::from(f32::from_bits(PROTOTYPE_BITS[i]));
+        let mut analysis_proto = [[0.0f64; BANDS]; QMF_TAPS];
+        let mut synthesis_proto = [[0.0f64; BANDS]; QMF_TAPS];
+        for tap in 0..QMF_TAPS {
+            let a_sign = 0.5 * tap_sign(tap);
+            let s_sign = 2.0 * tap_sign(tap);
+            for band in 0..BANDS {
+                analysis_proto[tap][band] =
+                    f64::from(f32::from_bits(PROTOTYPE_BITS[band * QMF_TAPS + tap])) * a_sign;
+                synthesis_proto[tap][band] =
+                    f64::from(f32::from_bits(PROTOTYPE_BITS[(63 - band) * QMF_TAPS + 9 - tap])) * s_sign;
+            }
         }
         let mut rotation = [Complex::default(); 64];
         for i in 0..64 {
@@ -157,7 +201,8 @@ impl RosellaFilterbank {
         }
         Self {
             channels,
-            prototype,
+            analysis_proto,
+            synthesis_proto,
             rotation,
             hybrid_kernel,
             fft64: FftPlan::forward(BANDS),
@@ -188,36 +233,56 @@ impl RosellaFilterbank {
         let stride = self.channels * BANDS;
         qmf.resize(slots * stride, Complex::default());
         for slot in 0..slots {
-            let dst_start = self.analysis_position * stride;
+            let pos = self.analysis_position;
+            let dst_start = pos * stride;
             self.analysis_history[dst_start..dst_start + stride]
                 .copy_from_slice(&hops[slot * stride..slot * stride + stride]);
+            // 在子带循环外预计算 10 个历史行偏移，消除 640 次 `% 10` 并让内层沿 band 连续向量化
+            let mut row_base = [0usize; QMF_TAPS];
+            for (tap, rb) in row_base.iter_mut().enumerate() {
+                let s = pos + tap + 1;
+                let wrapped = if s >= QMF_TAPS { s - QMF_TAPS } else { s };
+                *rb = wrapped * stride;
+            }
             for channel in 0..self.channels {
-                for band in 0..BANDS {
-                    let mut even = 0.0;
-                    let mut odd = 0.0;
-                    for tap in 0..QMF_TAPS {
-                        let history_slot = (self.analysis_position + tap + 1) % QMF_TAPS;
-                        let value =
-                            self.analysis_history[history_slot * stride + channel * BANDS + band];
-                        let contribution =
-                            value * 0.5 * self.prototype[band * QMF_TAPS + tap] * tap_sign(tap);
-                        if tap % 2 == 0 {
-                            even += contribution;
-                        } else {
-                            odd += contribution;
+                let ch_off = channel * BANDS;
+                let mut even = [0.0f64; BANDS];
+                let mut odd = [0.0f64; BANDS];
+                for tap in 0..QMF_TAPS {
+                    let src = &self.analysis_history[row_base[tap] + ch_off..row_base[tap] + ch_off + BANDS];
+                    let proto = &self.analysis_proto[tap];
+                    let dst = if (tap & 1) == 0 { &mut even } else { &mut odd };
+                    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                    unsafe {
+                        let s_ptr = src.as_ptr();
+                        let p_ptr = proto.as_ptr();
+                        let d_ptr = dst.as_mut_ptr();
+                        let mut band = 0usize;
+                        while band < BANDS {
+                            let sv = core::ptr::read_unaligned(s_ptr.add(band) as *const v128);
+                            let pv = core::ptr::read_unaligned(p_ptr.add(band) as *const v128);
+                            let dv = core::ptr::read_unaligned(d_ptr.add(band) as *const v128);
+                            core::ptr::write_unaligned(d_ptr.add(band) as *mut v128, f64x2_add(dv, f64x2_mul(sv, pv)));
+                            band += 2;
                         }
                     }
-                    self.spectrum[band] = c_mul(Complex { re: odd, im: even }, self.rotation[band]);
+                    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                    for band in 0..BANDS {
+                        dst[band] += src[band] * proto[band];
+                    }
+                }
+                for band in 0..BANDS {
+                    self.spectrum[band] = c_mul(Complex { re: odd[band], im: even[band] }, self.rotation[band]);
                 }
                 self.fft64.apply(&mut self.spectrum);
-                let out_base = slot * stride + channel * BANDS;
+                let out_base = slot * stride + ch_off;
                 for band in 0..BANDS / 2 {
                     qmf[out_base + 2 * band] = c_scale(self.spectrum[band], 1.0 / 64.0);
                     qmf[out_base + 2 * band + 1] =
                         c_scale(c_conj(self.spectrum[63 - band]), 1.0 / 64.0);
                 }
             }
-            self.analysis_position = (self.analysis_position + 1) % QMF_TAPS;
+            self.analysis_position = if pos + 1 == QMF_TAPS { 0 } else { pos + 1 };
         }
     }
 
@@ -298,34 +363,66 @@ impl RosellaFilterbank {
         let stride = self.channels * BANDS;
         hops.resize(slots * stride, 0.0);
         for slot in 0..slots {
+            let pos = self.synthesis_position;
+            let mut row_base = [0usize; QMF_TAPS];
+            for (lag, rb) in row_base.iter_mut().enumerate() {
+                let wrapped = if pos >= lag { pos - lag } else { pos + QMF_TAPS - lag };
+                *rb = wrapped * stride;
+            }
             for channel in 0..self.channels {
-                let src_base = slot * stride + channel * BANDS;
+                let ch_off = channel * BANDS;
+                let src_base = slot * stride + ch_off;
                 for band in 0..BANDS / 2 {
                     self.spectrum[band] = c_conj(qmf[src_base + 2 * band]);
                     self.spectrum[32 + band] = qmf[src_base + 63 - 2 * band];
                 }
                 self.fft64.apply(&mut self.spectrum);
-                let hist_base = self.synthesis_position * stride + channel * BANDS;
+                let hist_base = pos * stride + ch_off;
                 for band in 0..BANDS {
                     self.synthesis_history[hist_base + band] =
                         c_mul(self.spectrum[band], self.rotation[band]);
                 }
-                for band in 0..BANDS {
-                    let mut value = 0.0;
-                    for lag in 0..QMF_TAPS {
-                        let history_slot = (self.synthesis_position + QMF_TAPS - lag) % QMF_TAPS;
-                        let sample =
-                            self.synthesis_history[history_slot * stride + channel * BANDS + band];
-                        let component = if lag % 2 == 0 { sample.re } else { sample.im };
-                        value += component
-                            * self.prototype[(63 - band) * QMF_TAPS + 9 - lag]
-                            * tap_sign(lag)
-                            * 2.0;
+                let out_hop = &mut hops[src_base..src_base + BANDS];
+                out_hop.fill(0.0);
+                for lag in 0..QMF_TAPS {
+                    let src = &self.synthesis_history[row_base[lag] + ch_off..row_base[lag] + ch_off + BANDS];
+                    let proto = &self.synthesis_proto[lag];
+                    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                    unsafe {
+                        let p_ptr = proto.as_ptr();
+                        let o_ptr = out_hop.as_mut_ptr();
+                        let mut band = 0usize;
+                        if (lag & 1) == 0 {
+                            while band < BANDS {
+                                let sv = f64x2(src[band].re, src[band + 1].re);
+                                let pv = core::ptr::read_unaligned(p_ptr.add(band) as *const v128);
+                                let ov = core::ptr::read_unaligned(o_ptr.add(band) as *const v128);
+                                core::ptr::write_unaligned(o_ptr.add(band) as *mut v128, f64x2_add(ov, f64x2_mul(sv, pv)));
+                                band += 2;
+                            }
+                        } else {
+                            while band < BANDS {
+                                let sv = f64x2(src[band].im, src[band + 1].im);
+                                let pv = core::ptr::read_unaligned(p_ptr.add(band) as *const v128);
+                                let ov = core::ptr::read_unaligned(o_ptr.add(band) as *const v128);
+                                core::ptr::write_unaligned(o_ptr.add(band) as *mut v128, f64x2_add(ov, f64x2_mul(sv, pv)));
+                                band += 2;
+                            }
+                        }
                     }
-                    hops[src_base + band] = value;
+                    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                    if (lag & 1) == 0 {
+                        for band in 0..BANDS {
+                            out_hop[band] += src[band].re * proto[band];
+                        }
+                    } else {
+                        for band in 0..BANDS {
+                            out_hop[band] += src[band].im * proto[band];
+                        }
+                    }
                 }
             }
-            self.synthesis_position = (self.synthesis_position + 1) % QMF_TAPS;
+            self.synthesis_position = if pos + 1 == QMF_TAPS { 0 } else { pos + 1 };
         }
     }
 }

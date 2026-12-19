@@ -124,3 +124,17 @@ pub type Result<T> = core::result::Result<T, Error>;
 pub(crate) fn fail<T>(kind: ErrorKind, stage: &'static str, message: impl Into<String>) -> Result<T> {
     Err(Error::new(kind, stage, message))
 }
+
+/// 在支持硬件 FMA 的架构上使用单指令 `f32::mul_add`；在 wasm32 等无硬件 FMA 目标上用内联 `f64` 乘加
+/// 避免软件 `libm::fmaf` 调用（24×24 bit 乘积在 f64 下精确无损）。
+#[inline(always)]
+pub(crate) fn fma_f32(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(any(target_feature = "fma", target_arch = "aarch64"))]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(any(target_feature = "fma", target_arch = "aarch64")))]
+    {
+        ((a as f64) * (b as f64) + (c as f64)) as f32
+    }
+}

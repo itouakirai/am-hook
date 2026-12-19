@@ -51,9 +51,10 @@ const PULL_FRAMES = 4096;
 const PREROLL_SAMPLES = 64 * 1536;
 /** 一个分段（Apple Music 约 15 秒）分批渲染，每批约 0.75 秒先发回主线程排进 Web Audio，开始播放与 Seek 不必等整段 */
 const BATCH_PACKETS = 24;
-/** 低延迟模式比播放位置提前渲染的帧数：起始约 96 ms，播放端断粮时每次加一个 syncframe，最多约 0.4 秒 */
+/** 低延迟模式比播放位置提前渲染的帧数：起始约 96 ms，播放端断粮时每次加一个 syncframe，最多约 0.4 秒；平稳播放约 3 秒后逐步回落 */
 const LIVE_TARGET = 3 * 1536;
 const LIVE_MAX_TARGET = 12 * 1536;
+const LIVE_RECOVER_FRAMES = 96 * 1536;
 /** joc_scene 写出的 float 数（crates/joc-wasm 的 SCENE_FLOATS）：15 个对象的位置、16 路电平与听者站位 */
 const SCENE_FLOATS = 64;
 
@@ -305,7 +306,7 @@ async function open(options) {
     );
   }
   pendingSkip = 0;
-  applyControls();
+  applyControls(true, true);
   if (live) restartLive();
   return { mode: apple ? 'apple' : rosella ? 'rosella' : 'speaker', rosellaModel, rosellaProfile, preset, live: Boolean(live) };
 }
@@ -315,31 +316,47 @@ function setControls(patch) {
   for (const key of ['yaw', 'pitch', 'roll', 'x', 'y', 'z', 'focus', 'height']) {
     if (Number.isFinite(patch[key])) controls[key] = patch[key];
   }
-  if (Number.isInteger(patch.layers)) controls.layers = patch.layers & 7;
-  if (patch.gains && patch.gains.length === 16) controls.gains.set(patch.gains);
-  applyControls();
+  const layersChanged = Number.isInteger(patch.layers) && (patch.layers & 7) !== controls.layers;
+  if (layersChanged) controls.layers = patch.layers & 7;
+  const gainsChanged = Boolean(patch.gains && patch.gains.length === 16);
+  if (gainsChanged) controls.gains.set(patch.gains);
+  applyControls(gainsChanged, layersChanged);
 }
 
-function applyControls() {
+function applyControls(withGains = false, withLayers = false) {
   if (!handle) return;
-  new Float32Array(joc.memory.buffer, gainsPtr, 16).set(controls.gains);
+  let ptr = 0;
+  if (withGains) {
+    new Float32Array(joc.memory.buffer, gainsPtr, 16).set(controls.gains);
+    ptr = gainsPtr;
+  }
   const c = controls;
-  check(joc.joc_set_controls(handle, c.yaw, c.pitch, c.roll, c.x, c.y, c.z, c.focus, c.height, gainsPtr));
-  check(joc.joc_set_layers(handle, c.layers));
+  check(joc.joc_set_controls(handle, c.yaw, c.pitch, c.roll, c.x, c.y, c.z, c.focus, c.height, ptr));
+  if (withLayers) check(joc.joc_set_layers(handle, c.layers));
 }
 
 function attachLive(port) {
   detachLive();
   live = {
-    port, queue: [], sent: 0, played: 0, target: LIVE_TARGET, out: 0,
+    port, queue: [], sent: 0, played: 0, target: LIVE_TARGET, healthy: 0, out: 0,
     inputEnded: false, ended: false, primed: false, running: false, scene: false, peakAt: -Infinity,
   };
   const state = live;
-  // 播放端每播约 1024 帧报一次进度；断粮（starved）时加大提前量
+  // 播放端每播约 1024 帧报一次进度；断粮（starved）时加大提前量，连续平稳播放后逐步回落
   port.onmessage = ({ data }) => {
     if (live !== state || data.epoch !== epoch) return;
+    const prevPlayed = state.played;
     state.played = data.played;
-    if (data.starved && state.target < LIVE_MAX_TARGET) state.target += 1536;
+    if (data.starved) {
+      state.healthy = 0;
+      if (state.target < LIVE_MAX_TARGET) state.target += 1536;
+    } else if (state.target > LIVE_TARGET && data.played > prevPlayed) {
+      state.healthy += data.played - prevPlayed;
+      if (state.healthy >= LIVE_RECOVER_FRAMES) {
+        state.healthy = 0;
+        state.target = Math.max(LIVE_TARGET, state.target - 1536);
+      }
+    }
     pumpLive();
   };
 }
@@ -353,7 +370,7 @@ function detachLive() {
 
 /** 新的一轮（打开或 Seek）：清空队列与计数，播放端丢掉旧的音频并等主线程的 start */
 function restartLive() {
-  Object.assign(live, { queue: [], sent: 0, played: 0, out: 0, inputEnded: false, ended: false, primed: false, peakAt: -Infinity });
+  Object.assign(live, { queue: [], sent: 0, played: 0, healthy: 0, out: 0, inputEnded: false, ended: false, primed: false, peakAt: -Infinity });
   live.port.postMessage({ epoch, flush: true });
 }
 

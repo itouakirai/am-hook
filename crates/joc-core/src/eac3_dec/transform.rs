@@ -7,7 +7,7 @@
 //! `dct_*.hpp`、`synthesis_*.hpp`、`window_overlap.hpp`、`lfe_transform.hpp`、
 //! `transient_processing.hpp`、`pcm_recovery.hpp` 以及 `frame_synthesis.hpp::WriteDirectPcm`。
 
-use crate::{fail, ErrorKind, Result};
+use crate::{fail, fma_f32, ErrorKind, Result};
 use super::tables::{
     EXP2_FLOAT_TABLE, LFE_COS, LFE_EVEN2, LFE_EVEN46, LFE_ODD31, LFE_ODD75, LFE_SIN,
     SYNTHESIS_WINDOW, TRANSIENT_WINDOW_BITS,
@@ -42,10 +42,10 @@ pub fn exp2_float(input: f32) -> f32 {
     let scale = f64::from_bits(
         EXP2_FLOAT_TABLE[(word & 127) as usize].wrapping_add(word.wrapping_shl(45)),
     );
-    let polynomial = f64::from_bits(0x3fce_bfbd_ff30_d656)
-        .mul_add(reduced, f64::from_bits(0x3fe6_2e44_53e1_0dae));
+    let polynomial = f64::from_bits(0x3fce_bfbd_ff30_d656) * reduced
+        + f64::from_bits(0x3fe6_2e44_53e1_0dae);
     let product = polynomial * reduced;
-    product.mul_add(scale, scale) as f32
+    (product * scale + scale) as f32
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,8 +1014,8 @@ pub fn pre_rotate_dct(input: &[f32], twiddles: &[f32], output: &mut [f32]) -> Re
         let sine = twiddles[half + i];
         let imag_product = imag * sine;
         let real_product = real * (-sine);
-        output[i] = cosine.mul_add(real, imag_product);
-        output[half + i] = cosine.mul_add(imag, real_product);
+        output[i] = fma_f32(cosine, real, imag_product);
+        output[half + i] = fma_f32(cosine, imag, real_product);
     }
     Ok(())
 }
@@ -1179,32 +1179,32 @@ pub fn middle_fft_stage(real: &mut [f32], imag: &mut [f32], coefficients: &[f32]
                 let m = x[0].imag + x[2].real;
                 let p = x[0].imag - x[2].real;
                 [
-                    FftComplex { real: h.mul_add(c, f), imag: k.mul_add(c, m) },
-                    FftComplex { real: (-h).mul_add(c, f), imag: (-k).mul_add(c, m) },
-                    FftComplex { real: (-l).mul_add(c, g), imag: j.mul_add(c, p) },
-                    FftComplex { real: l.mul_add(c, g), imag: (-j).mul_add(c, p) },
+                    FftComplex { real: fma_f32(h, c, f), imag: fma_f32(k, c, m) },
+                    FftComplex { real: fma_f32(-h, c, f), imag: fma_f32(-k, c, m) },
+                    FftComplex { real: fma_f32(-l, c, g), imag: fma_f32(j, c, p) },
+                    FftComplex { real: fma_f32(l, c, g), imag: fma_f32(-j, c, p) },
                 ]
             } else {
                 let c = &coefficients[group * 6..group * 6 + 6];
-                let r1 = (-x[1].imag).mul_add(c[1], x[1].real);
-                let i1 = x[1].real.mul_add(c[1], x[1].imag);
-                let r2 = (-x[2].imag).mul_add(c[3], x[2].real);
-                let i2 = x[2].real.mul_add(c[3], x[2].imag);
-                let r3 = (-x[3].imag).mul_add(c[5], x[3].real);
-                let i3 = x[3].real.mul_add(c[5], x[3].imag);
-                let ra = r2.mul_add(c[2], x[0].real);
-                let rd = (-r2).mul_add(c[2], x[0].real);
-                let ia = i2.mul_add(c[2], x[0].imag);
-                let id = (-i2).mul_add(c[2], x[0].imag);
-                let rb = r3.mul_add(c[4], r1);
-                let re = (-r3).mul_add(c[4], r1);
-                let ib = i3.mul_add(c[4], i1);
-                let ie = (-i3).mul_add(c[4], i1);
+                let r1 = fma_f32(-x[1].imag, c[1], x[1].real);
+                let i1 = fma_f32(x[1].real, c[1], x[1].imag);
+                let r2 = fma_f32(-x[2].imag, c[3], x[2].real);
+                let i2 = fma_f32(x[2].real, c[3], x[2].imag);
+                let r3 = fma_f32(-x[3].imag, c[5], x[3].real);
+                let i3 = fma_f32(x[3].real, c[5], x[3].imag);
+                let ra = fma_f32(r2, c[2], x[0].real);
+                let rd = fma_f32(-r2, c[2], x[0].real);
+                let ia = fma_f32(i2, c[2], x[0].imag);
+                let id = fma_f32(-i2, c[2], x[0].imag);
+                let rb = fma_f32(r3, c[4], r1);
+                let re = fma_f32(-r3, c[4], r1);
+                let ib = fma_f32(i3, c[4], i1);
+                let ie = fma_f32(-i3, c[4], i1);
                 [
-                    FftComplex { real: rb.mul_add(c[0], ra), imag: ib.mul_add(c[0], ia) },
-                    FftComplex { real: (-rb).mul_add(c[0], ra), imag: (-ib).mul_add(c[0], ia) },
-                    FftComplex { real: (-ie).mul_add(c[0], rd), imag: re.mul_add(c[0], id) },
-                    FftComplex { real: ie.mul_add(c[0], rd), imag: (-re).mul_add(c[0], id) },
+                    FftComplex { real: fma_f32(rb, c[0], ra), imag: fma_f32(ib, c[0], ia) },
+                    FftComplex { real: fma_f32(-rb, c[0], ra), imag: fma_f32(-ib, c[0], ia) },
+                    FftComplex { real: fma_f32(-ie, c[0], rd), imag: fma_f32(re, c[0], id) },
+                    FftComplex { real: fma_f32(ie, c[0], rd), imag: fma_f32(-re, c[0], id) },
                 ]
             };
             for j in 0..4 {
@@ -1262,29 +1262,29 @@ pub fn final_fft_stage(real: &mut [f32], imag: &mut [f32], coefficients: &[f32])
             let (r3, i3) = (source_real[s + 3], source_imag[s + 3]);
             let (c1, t1, c2, t2) = (c[lane], c[4 + lane], c[8 + lane], c[12 + lane]);
             let (ratio, t3) = (c[16 + lane], c[20 + lane]);
-            let a = (-i1).mul_add(t1, r1);
-            let b = r1.mul_add(t1, i1);
-            let d = (-i2).mul_add(t2, r2);
-            let e = r2.mul_add(t2, i2);
-            let f = (-i3).mul_add(t3, r3);
-            let g = r3.mul_add(t3, i3);
-            let ra = d.mul_add(c2, r0);
-            let rd = (-d).mul_add(c2, r0);
-            let rb = f.mul_add(ratio, a);
-            let re = (-f).mul_add(ratio, a);
-            let ib = g.mul_add(ratio, b);
-            let ie = (-g).mul_add(ratio, b);
-            let ia = e.mul_add(c2, i0);
-            let id = (-e).mul_add(c2, i0);
+            let a = fma_f32(-i1, t1, r1);
+            let b = fma_f32(r1, t1, i1);
+            let d = fma_f32(-i2, t2, r2);
+            let e = fma_f32(r2, t2, i2);
+            let f = fma_f32(-i3, t3, r3);
+            let g = fma_f32(r3, t3, i3);
+            let ra = fma_f32(d, c2, r0);
+            let rd = fma_f32(-d, c2, r0);
+            let rb = fma_f32(f, ratio, a);
+            let re = fma_f32(-f, ratio, a);
+            let ib = fma_f32(g, ratio, b);
+            let ie = fma_f32(-g, ratio, b);
+            let ia = fma_f32(e, c2, i0);
+            let id = fma_f32(-e, c2, i0);
             let o = destination * 4 + lane;
-            real[o] = rb.mul_add(c1, ra);
-            real[o + 2 * quarter] = (-rb).mul_add(c1, ra);
-            real[o + quarter] = (-ie).mul_add(c1, rd);
-            real[o + 3 * quarter] = ie.mul_add(c1, rd);
-            imag[o] = ib.mul_add(c1, ia);
-            imag[o + 2 * quarter] = (-ib).mul_add(c1, ia);
-            imag[o + quarter] = re.mul_add(c1, id);
-            imag[o + 3 * quarter] = (-re).mul_add(c1, id);
+            real[o] = fma_f32(rb, c1, ra);
+            real[o + 2 * quarter] = fma_f32(-rb, c1, ra);
+            real[o + quarter] = fma_f32(-ie, c1, rd);
+            real[o + 3 * quarter] = fma_f32(ie, c1, rd);
+            imag[o] = fma_f32(ib, c1, ia);
+            imag[o + 2 * quarter] = fma_f32(-ib, c1, ia);
+            imag[o + quarter] = fma_f32(re, c1, id);
+            imag[o + 3 * quarter] = fma_f32(-re, c1, id);
         }
     };
     process(0);
@@ -1359,8 +1359,8 @@ pub fn post_rotate_dct(fft: &[f32], twiddles: &[f32], output: &mut [f32]) -> Res
         let sine = twiddles[half + i];
         let real_product = imag * sine;
         let imag_product = imag * (-cosine);
-        output[2 * i] = cosine.mul_add(real, real_product);
-        output[n - 1 - 2 * i] = sine.mul_add(real, imag_product);
+        output[2 * i] = fma_f32(cosine, real, real_product);
+        output[n - 1 - 2 * i] = fma_f32(sine, real, imag_product);
     }
     Ok(())
 }
@@ -1439,8 +1439,8 @@ pub fn window_overlap(transformed: &[f32; 256], history: &mut [f32; 128], pcm: &
         let high = SYNTHESIS_WINDOW[255 - 2 * i];
         let front_product = front * high;
         let history_product = -(high * old_front);
-        pcm[255 - 2 * i] = clip_output_sample((-old_front).mul_add(low, front_product));
-        pcm[2 * i] = clip_output_sample((-front).mul_add(low, history_product));
+        pcm[255 - 2 * i] = clip_output_sample(fma_f32(-old_front, low, front_product));
+        pcm[2 * i] = clip_output_sample(fma_f32(-front, low, history_product));
 
         let back = transformed[63 - i];
         let old_back = history[127 - i];
@@ -1448,8 +1448,8 @@ pub fn window_overlap(transformed: &[f32; 256], history: &mut [f32; 128], pcm: &
         let next_high = SYNTHESIS_WINDOW[254 - 2 * i];
         let old_product = next_low * old_back;
         let back_product = next_low * back;
-        pcm[254 - 2 * i] = clip_output_sample((-back).mul_add(next_high, old_product));
-        pcm[2 * i + 1] = clip_output_sample(old_back.mul_add(next_high, back_product));
+        pcm[254 - 2 * i] = clip_output_sample(fma_f32(-back, next_high, old_product));
+        pcm[2 * i + 1] = clip_output_sample(fma_f32(old_back, next_high, back_product));
     }
     history.copy_from_slice(&transformed[64..192]);
 }

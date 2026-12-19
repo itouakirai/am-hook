@@ -20,6 +20,7 @@ use crate::emdf_v2::{
 };
 use crate::joc_dec::{
     decode_parameter_frame, JocPcmReconstructor, JocPcmRecovery, ParameterFrame, PcmRoute,
+    RecoveredPcmFrame,
 };
 use crate::oamd::{self, OamdUpdate};
 use crate::rosella::RosellaRuntime;
@@ -116,6 +117,7 @@ pub struct Stream {
     collector: TimeSliceCollector,
     eac3_decoder: NativeTimeSlicePcmDecoder,
     joc_recovery: JocPcmRecovery,
+    recovered_buf: RecoveredPcmFrame,
     packet_mode_started: bool,
     verified_startup: bool,
     packet_output_skip: usize,
@@ -175,6 +177,7 @@ impl Stream {
             collector: TimeSliceCollector::default(),
             eac3_decoder: NativeTimeSlicePcmDecoder::default(),
             joc_recovery: JocPcmRecovery::new(),
+            recovered_buf: RecoveredPcmFrame::default(),
             packet_mode_started: false,
             verified_startup: false,
             packet_output_skip: 0,
@@ -404,13 +407,15 @@ impl Stream {
             self.info.oamd_payloads += 1;
         }
 
-        let recovered = self.joc_recovery.process(
+        self.joc_recovery.process_into(
             base.packet,
             if base.has_parameters { base.parameters.as_ref() } else { None },
             &base.planar,
             base.deferred_gains.as_ref(),
             base.parser_clip_gain,
+            &mut self.recovered_buf,
         )?;
+        let recovered = &self.recovered_buf;
         let base_transition = recovered.route == PcmRoute::Base;
         let verified_base_companion =
             base_transition && base.packet.input_status == 5 && base.packet.pass_companion;
@@ -452,10 +457,9 @@ impl Stream {
                     self.gain,
                 )?;
             }
-            let mut rendered = Vec::new();
-            apple.take_output(&mut rendered);
-            self.info.samples_out += (rendered.len() / 2) as u64;
-            self.output.extend_from_slice(&rendered);
+            let before = self.output.len();
+            apple.take_output(&mut self.output);
+            self.info.samples_out += ((self.output.len() - before) / 2) as u64;
             self.info.frames_in += 1;
             self.info.frames_out += 1;
             self.info.samples_in += FRAME_SAMPLES as u64;
@@ -681,10 +685,9 @@ impl Stream {
                     self.config.object_delay_samples,
                     self.gain,
                 )?;
-                let mut rendered = Vec::new();
-                apple.take_output(&mut rendered);
-                self.info.samples_out += (rendered.len() / 2) as u64;
-                self.output.extend_from_slice(&rendered);
+                let before = self.output.len();
+                apple.take_output(&mut self.output);
+                self.info.samples_out += ((self.output.len() - before) / 2) as u64;
                 self.info.frames_out += 1;
             } else {
                 let update = if entry.has_update { Some(&entry.update) } else { None };

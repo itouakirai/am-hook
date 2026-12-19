@@ -429,9 +429,20 @@ impl Default for ReconstructedSpectrum {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct FrameReconstructionState {
     pub extension: SpectralExtensionState,
+    /// 复用 18 KB 定点尾数缓冲，消除每帧堆分配
+    mantissas: Box<[[i16; SPECTRAL_BINS * BLOCKS_PER_AHT_FRAME]; 6]>,
+}
+
+impl Default for FrameReconstructionState {
+    fn default() -> Self {
+        Self {
+            extension: SpectralExtensionState::default(),
+            mantissas: Box::new([[0i16; SPECTRAL_BINS * BLOCKS_PER_AHT_FRAME]; 6]),
+        }
+    }
 }
 
 pub fn reconstruct_frame_spectrum(
@@ -445,7 +456,7 @@ pub fn reconstruct_frame_spectrum(
         output.exponents[ch].fill(0);
         output.mantissas[ch].fill(0.0);
     }
-    let mut mantissas = Box::new([[0i16; SPECTRAL_BINS * BLOCKS_PER_AHT_FRAME]; 6]);
+    let mantissas = &mut state.mantissas;
     let total_ch = h.channels + usize::from(h.lfe);
     let total_bins = h.blocks * SPECTRAL_BINS;
     for ch in 0..total_ch {

@@ -19,14 +19,14 @@ cargo build -p am-flac-wasm --release --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/am_flac_wasm.wasm web/flac/flac.wasm
 cargo build -p am-media-wasm --profile wasm --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/wasm/am_media_wasm.wasm web/media/media.wasm
-cargo build -p joc-wasm --profile wasm --target wasm32-unknown-unknown
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build -p joc-wasm --profile wasm --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/wasm/joc_wasm.wasm web/joc/joc.wasm
 
 if $WASM_OPT --version >/dev/null 2>&1; then
   $WASM_OPT -Oz --enable-bulk-memory web/decrypt/hook.wasm -o web/decrypt/hook.wasm
   $WASM_OPT -O3 --enable-bulk-memory web/flac/flac.wasm -o web/flac/flac.wasm
   $WASM_OPT -Oz --enable-bulk-memory web/media/media.wasm -o web/media/media.wasm
-  $WASM_OPT -O3 --enable-bulk-memory web/joc/joc.wasm -o web/joc/joc.wasm
+  $WASM_OPT -O3 --enable-bulk-memory --enable-simd web/joc/joc.wasm -o web/joc/joc.wasm
 else
   echo "warning: wasm-opt not found (set WASM_OPT); the outputs are not optimized" >&2
 fi

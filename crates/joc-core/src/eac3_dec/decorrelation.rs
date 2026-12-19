@@ -4,7 +4,7 @@
 //! （`serialized_allpass.hpp` 与 `decorrelation_*.hpp`），保持与原生
 //! ARM64/Apple 实现一致的浮点运算顺序、FMA 舍入及位级常量。
 
-use crate::{fail, ErrorKind, Result};
+use crate::{fail, fma_f32, ErrorKind, Result};
 use super::tables::{
     DECORR_BAND_MAP, DECORR_BAND_VARIANCE, DECORR_LOG_TABLE,
     DECORR_MAPPED_VARIANCE, DECORR_TRANSIENT_TABLE,
@@ -93,8 +93,8 @@ pub fn run_serialized_allpass(
     let [current, first, second, third] = order;
     for bin in begin..end {
         let a = coefficients[0] * (input[first][bin] - output[third][bin]);
-        let b = coefficients[1].mul_add(input[second][bin] - output[second][bin], a);
-        let c = coefficients[2].mul_add(input[third][bin] - output[first][bin], b);
+        let b = fma_f32(coefficients[1], input[second][bin] - output[second][bin], a);
+        let c = fma_f32(coefficients[2], input[third][bin] - output[first][bin], b);
         output[current][bin] = c + input[current][bin];
         input[current][bin] = 0.0;
     }
@@ -178,7 +178,7 @@ pub fn measure_decorrelation_power(
         for _ in 0..DECORRELATION_BAND_SIZES[band] {
             let value = spectrum[bin] * scale;
             bin += 1;
-            sum = value.mul_add(value, sum);
+            sum = fma_f32(value, value, sum);
         }
         out.bands[band] = sum * restore;
         let group = &mut out.groups[DECORRELATION_POWER_GROUPS[band]];
@@ -241,7 +241,7 @@ pub fn decorrelation_level(
                 ((normalize + 2 * scale_shift) as f32) * f32::from_bits(0xbcb1_7218);
             logarithm = f32::from_bits(DECORR_LOG_TABLE[index as usize]) + correction;
         }
-        level = logarithm.mul_add(weight, level);
+        level = fma_f32(logarithm, weight, level);
     }
     Ok(level)
 }
@@ -337,11 +337,11 @@ impl DecorrelationEnvelope {
     pub fn update(&mut self, current_energy: f32, delayed_energy: f32) {
         const DECAY: f32 = f32::from_bits(0x3f47_5f70);
         const RATIO: f32 = f32::from_bits(0x3f2a_aaab);
-        let next_average = current_energy.mul_add(0.5, self.average * 0.5);
+        let next_average = fma_f32(current_energy, 0.5, self.average * 0.5);
         let threshold = next_average * RATIO;
         let decayed = self.peak * DECAY;
         let next_peak = if decayed < delayed_energy { delayed_energy } else { decayed };
-        let next_difference = (next_peak - current_energy).mul_add(0.5, self.difference * 0.5);
+        let next_difference = fma_f32(next_peak - current_energy, 0.5, self.difference * 0.5);
         self.attenuation = if threshold < next_difference {
             threshold / next_difference
         } else {
@@ -447,9 +447,9 @@ pub fn apply_decorrelation_mix(
     for i in 0..direct.len() {
         let original = mix.direct * direct[i];
         direct[i] = if mix.attenuation == 1.0 {
-            mix.allpass.mul_add(allpass[i], original)
+            fma_f32(mix.allpass, allpass[i], original)
         } else {
-            (mix.allpass * allpass[i]).mul_add(mix.attenuation, original)
+            fma_f32(mix.allpass * allpass[i], mix.attenuation, original)
         };
     }
     Ok(())
@@ -747,7 +747,7 @@ pub fn measure_decorrelation_analysis_energy(
         for _ in 0..DECORRELATION_ANALYSIS_SIZES[band] {
             let s = spectrum[bin];
             bin += 1;
-            power = s.mul_add(s, power);
+            power = fma_f32(s, s, power);
         }
         if band < bands.split {
             result.below += power;
@@ -832,9 +832,9 @@ pub fn decorrelation_correlation(a: &[f32], b: &[f32]) -> Result<f32> {
     for i in 0..a.len() {
         let x = a[i] * scale_a;
         let y = b[i] * scale_b;
-        aa = x.mul_add(x, aa);
-        bb = y.mul_add(y, bb);
-        ab = x.mul_add(y, ab);
+        aa = fma_f32(x, x, aa);
+        bb = fma_f32(y, y, bb);
+        ab = fma_f32(x, y, ab);
     }
     let denominator = (aa * bb).sqrt();
     if ab.abs() < denominator {
@@ -850,7 +850,7 @@ pub fn decorrelation_correlation(a: &[f32], b: &[f32]) -> Result<f32> {
 /// 一阶指数平滑（`was_active` 为假时直接取 `current`）。
 pub fn smooth_decorrelation_value(current: f32, previous: f32, was_active: bool) -> f32 {
     if was_active {
-        previous.mul_add(0.8, current * 0.2)
+        fma_f32(previous, 0.8, current * 0.2)
     } else {
         current
     }
@@ -1102,8 +1102,8 @@ pub fn measure_decorrelation_statistics(values: &[f32]) -> Result<DecorrelationS
     let mut mean = 0.0f32;
     let mut square = 0.0f32;
     for &value in values {
-        mean = weight.mul_add(value, mean);
-        square = weight.mul_add(value * value, square);
+        mean = fma_f32(weight, value, mean);
+        square = fma_f32(weight, value * value, square);
     }
     let variance = square - mean * mean;
     Ok(DecorrelationStatistics {
@@ -1147,10 +1147,10 @@ pub fn decorrelation_target(
     noise *= f32::from_bits(DECORR_MAPPED_VARIANCE[variance_index]);
     noise *= spread;
     noise *= 64.0;
-    let mut target = (-mean).mul_add(bias, bias + mean);
-    target = (-noise).mul_add(bias, target + noise);
+    let mut target = fma_f32(-mean, bias, bias + mean);
+    target = fma_f32(-noise, bias, target + noise);
     if let Some(prev) = previous {
-        target = target.mul_add(0.5, prev * 0.5);
+        target = fma_f32(target, 0.5, prev * 0.5);
     }
     // 保留 std::fmin(std::fmax(target, -1.f), 1.f) 的 IEEE fmin/fmax 语义（区别于 f32::clamp）。
     #[allow(clippy::manual_clamp)]
@@ -1350,7 +1350,7 @@ impl DecorrelationFrameAnalysis {
                                 self.previous_correlation[ch][band]
                             };
                             // 相关性平滑的 FMA 操作数顺序与功率平滑相反，必须保留。
-                            value = value.mul_add(0.2, previous * 0.8);
+                            value = fma_f32(value, 0.2, previous * 0.8);
                         }
                         self.correlation[b][ch][band] = value;
                         bin += count;

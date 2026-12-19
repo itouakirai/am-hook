@@ -938,9 +938,20 @@ class SpatialScene {
         parts.push(`Rosella · ${t(`set.jocRosella.${engine.rosellaProfile || 'mid'}`)} (${modelLabel})`);
       }
       if (engine.live && engine.lead != null) {
-        const context = engine.context;
-        const output = (context.outputLatency || context.baseLatency || 0) * 1000;
-        parts.push(t('scene.latency', { ms: Math.round((engine.lead / engine.rate) * 1000 + output) }));
+        const now = performance.now();
+        // 延迟读数每帧都会小幅波动，按 ~250 ms 节流更新 DOM，避免移动端巡游时 60 Hz 触发顶栏重排
+        const modeKey = parts.join('|');
+        if (this.statusModeKey !== modeKey || !this.statusLatencyText || now - (this.statusLatencyAt || 0) >= 250) {
+          const context = engine.context;
+          const output = (context.outputLatency || context.baseLatency || 0) * 1000;
+          this.statusModeKey = modeKey;
+          this.statusLatencyAt = now;
+          this.statusLatencyText = t('scene.latency', { ms: Math.round((engine.lead / engine.rate) * 1000 + output) });
+        }
+        parts.push(this.statusLatencyText);
+      } else {
+        this.statusModeKey = '';
+        this.statusLatencyText = '';
       }
     }
     const status = parts.join(' · ');
@@ -1176,22 +1187,27 @@ class SpatialScene {
    * 铺满画面的大圆每次描边都要算整片覆盖，高分屏上很费 GPU（俯瞰时相机不动就不必重画）
    */
   drawFloor() {
-    const { eye, face, focal, cx, cy } = this.cam;
-    const key = [...eye, ...face, focal, cx, cy, this.canvas.width, this.canvas.height, t('scene.front')].join();
-    if (key !== this.floorKey) {
-      this.floorKey = key;
-      if (!this.floor) this.floor = document.createElement('canvas');
-      const floor = this.floor;
-      if (floor.width !== this.canvas.width || floor.height !== this.canvas.height) {
-        floor.width = this.canvas.width;
-        floor.height = this.canvas.height;
+    if (this.view === 'first') {
+      // 第一人称巡游/陀螺仪时相机每帧都在旋转，离屏缓存必然每帧失效；直接画到主画布省去双倍全屏填充开销
+      this.paintFloor(this.ctx);
+    } else {
+      const { eye, face, focal, cx, cy } = this.cam;
+      const key = [...eye, ...face, focal, cx, cy, this.canvas.width, this.canvas.height, t('scene.front')].join();
+      if (key !== this.floorKey) {
+        this.floorKey = key;
+        if (!this.floor) this.floor = document.createElement('canvas');
+        const floor = this.floor;
+        if (floor.width !== this.canvas.width || floor.height !== this.canvas.height) {
+          floor.width = this.canvas.width;
+          floor.height = this.canvas.height;
+        }
+        const ctx = floor.getContext('2d');
+        ctx.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
+        ctx.clearRect(0, 0, this.width, this.height);
+        this.paintFloor(ctx);
       }
-      const ctx = floor.getContext('2d');
-      ctx.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
-      ctx.clearRect(0, 0, this.width, this.height);
-      this.paintFloor(ctx);
+      this.ctx.drawImage(this.floor, 0, 0, this.width, this.height);
     }
-    this.ctx.drawImage(this.floor, 0, 0, this.width, this.height);
     // LFE：脚下随低频电平起伏的光环
     if (this.lfe > 0.02 && this.gainOf(0) > 0) {
       const ring = floorCircle(0.55 + this.lfe * 0.9).map(([x, y]) => [x + (this.state.x || 0), y + (this.state.y || 0), FLOOR]);

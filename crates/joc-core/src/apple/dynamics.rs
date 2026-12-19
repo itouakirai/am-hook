@@ -3,6 +3,8 @@
 //!
 //! 移植自 PR #18 `vendor/apple-spatial/audio/dynamics/`。
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32::*;
 use std::f64::consts::PI as PI_F64;
 
 use super::dsp::SAMPLE_RATE;
@@ -614,29 +616,59 @@ impl AppleLoudnessNormalizer48 {
 struct AppleLimiterPeak48 {
     true_peak: bool,
     cursor: usize,
-    left: [f32; 12],
-    right: [f32; 12],
+    /// 双倍镜像缓冲，保证连续 12 抽头逆序窗口无取模开销
+    left: [f32; 24],
+    right: [f32; 24],
 }
 
 impl AppleLimiterPeak48 {
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     const PHASES: usize = 4;
     const TAPS_PER_PHASE: usize = 12;
     const INTERPOLATED_PEAK_GAIN: f32 = 1.0824305;
-    const TAPS: [f32; 48] = [
-        0.001708984375, -0.0291748046875, -0.0189208984375, -0.00830078125, 0.010986328125,
-        0.029296875, 0.0330810546875, 0.014892578125, -0.0196533203125, -0.0517578125,
-        -0.0582275390625, -0.026611328125, 0.033203125, 0.089111328125, 0.1015625, 0.047607421875,
-        -0.0594482421875, -0.16650390625, -0.2003173828125, -0.102294921875, 0.1373291015625,
-        0.465087890625, 0.77978515625, 0.97216796875, 0.97216796875, 0.77978515625,
-        0.465087890625, 0.1373291015625, -0.102294921875, -0.2003173828125, -0.16650390625,
-        -0.0594482421875, 0.047607421875, 0.1015625, 0.089111328125, 0.033203125, -0.026611328125,
-        -0.0582275390625, -0.0517578125, -0.0196533203125, 0.014892578125, 0.0330810546875,
-        0.029296875, 0.010986328125, -0.00830078125, -0.0189208984375, -0.0291748046875,
-        0.001708984375,
+    /// 按 `[phase][k]` 预转置（`k = 0` 对应最新样本，`k = 11` 对应最旧样本）
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    const PHASE_TAPS: [[f32; 12]; 4] = [
+        [
+            0.001708984375, 0.010986328125, -0.0196533203125, 0.033203125,
+            -0.0594482421875, 0.1373291015625, 0.97216796875, -0.102294921875,
+            0.047607421875, -0.026611328125, 0.014892578125, -0.00830078125,
+        ],
+        [
+            -0.0291748046875, 0.029296875, -0.0517578125, 0.089111328125,
+            -0.16650390625, 0.465087890625, 0.77978515625, -0.2003173828125,
+            0.1015625, -0.0582275390625, 0.0330810546875, -0.0189208984375,
+        ],
+        [
+            -0.0189208984375, 0.0330810546875, -0.0582275390625, 0.1015625,
+            -0.2003173828125, 0.77978515625, 0.465087890625, -0.16650390625,
+            0.089111328125, -0.0517578125, 0.029296875, -0.0291748046875,
+        ],
+        [
+            -0.00830078125, 0.014892578125, -0.026611328125, 0.047607421875,
+            -0.102294921875, 0.97216796875, 0.1373291015625, -0.0594482421875,
+            0.033203125, -0.0196533203125, 0.010986328125, 0.001708984375,
+        ],
+    ];
+    /// 按 `[k][phase]` 转置的 4 相位系数表，供 wasm simd128 一次并行评估 4 个相位
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    const PHASE_TAPS_T: [[f32; 4]; 12] = [
+        [0.001708984375, -0.0291748046875, -0.0189208984375, -0.00830078125],
+        [0.010986328125, 0.029296875, 0.0330810546875, 0.014892578125],
+        [-0.0196533203125, -0.0517578125, -0.0582275390625, -0.026611328125],
+        [0.033203125, 0.089111328125, 0.1015625, 0.047607421875],
+        [-0.0594482421875, -0.16650390625, -0.2003173828125, -0.102294921875],
+        [0.1373291015625, 0.465087890625, 0.77978515625, 0.97216796875],
+        [0.97216796875, 0.77978515625, 0.465087890625, 0.1373291015625],
+        [-0.102294921875, -0.2003173828125, -0.16650390625, -0.0594482421875],
+        [0.047607421875, 0.1015625, 0.089111328125, 0.033203125],
+        [-0.026611328125, -0.0582275390625, -0.0517578125, -0.0196533203125],
+        [0.014892578125, 0.0330810546875, 0.029296875, 0.010986328125],
+        [-0.00830078125, -0.0189208984375, -0.0291748046875, 0.001708984375],
     ];
 
     fn new(true_peak: bool) -> Self {
-        Self { true_peak, cursor: 0, left: [0.0; 12], right: [0.0; 12] }
+        Self { true_peak, cursor: 0, left: [0.0; 24], right: [0.0; 24] }
     }
 
     fn reset(&mut self) {
@@ -651,21 +683,44 @@ impl AppleLimiterPeak48 {
         if !self.true_peak {
             return original;
         }
-        self.left[self.cursor] = left;
-        self.right[self.cursor] = right;
-        let mut peak = 0.0f32;
-        for phase in 0..Self::PHASES {
-            let mut l = 0.0f32;
-            let mut r = 0.0f32;
+        let c = self.cursor;
+        self.left[c] = left;
+        self.left[c + 12] = left;
+        self.right[c] = right;
+        self.right[c + 12] = right;
+        let base = c + 12;
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let peak = unsafe {
+            let mut acc_l = f32x4_splat(0.0);
+            let mut acc_r = f32x4_splat(0.0);
             for k in 0..Self::TAPS_PER_PHASE {
-                let i = (self.cursor + Self::TAPS_PER_PHASE - k) % Self::TAPS_PER_PHASE;
-                let tap = Self::TAPS[phase + Self::PHASES * k];
-                l += tap * self.left[i];
-                r += tap * self.right[i];
+                let taps = core::ptr::read_unaligned(Self::PHASE_TAPS_T[k].as_ptr() as *const v128);
+                acc_l = f32x4_add(acc_l, f32x4_mul(taps, f32x4_splat(self.left[base - k])));
+                acc_r = f32x4_add(acc_r, f32x4_mul(taps, f32x4_splat(self.right[base - k])));
             }
-            peak = peak.max(l.abs()).max(r.abs());
-        }
-        self.cursor = (self.cursor + 1) % Self::TAPS_PER_PHASE;
+            let p4 = f32x4_pmax(f32x4_abs(acc_l), f32x4_abs(acc_r));
+            f32x4_extract_lane::<0>(p4)
+                .max(f32x4_extract_lane::<1>(p4))
+                .max(f32x4_extract_lane::<2>(p4))
+                .max(f32x4_extract_lane::<3>(p4))
+        };
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let peak = {
+            let mut mx = 0.0f32;
+            for phase in 0..Self::PHASES {
+                let taps = &Self::PHASE_TAPS[phase];
+                let mut l = 0.0f32;
+                let mut r = 0.0f32;
+                for k in 0..Self::TAPS_PER_PHASE {
+                    let tap = taps[k];
+                    l += tap * self.left[base - k];
+                    r += tap * self.right[base - k];
+                }
+                mx = mx.max(l.abs()).max(r.abs());
+            }
+            mx
+        };
+        self.cursor = if c + 1 == 12 { 0 } else { c + 1 };
         original.max(peak * Self::INTERPOLATED_PEAK_GAIN)
     }
 }
@@ -826,6 +881,8 @@ struct AppleLimiterTarget48 {
     cursor: usize,
     lookahead: usize,
     threshold: f32,
+    max_val: f32,
+    max_idx: usize,
 }
 
 impl AppleLimiterTarget48 {
@@ -834,20 +891,30 @@ impl AppleLimiterTarget48 {
         let lookahead = (f64::from(SAMPLE_RATE) * f64::from(p.lookahead_ms) / 1000.0).round() as usize;
         let release = (f64::from(SAMPLE_RATE) * f64::from(p.release_ms) / 1000.0).round() as usize;
         let window_len = ((lookahead + release) & !1usize) + 2;
-        Self { window: vec![0.0; window_len], cursor: 0, lookahead, threshold }
+        Self { window: vec![0.0; window_len], cursor: 0, lookahead, threshold, max_val: 0.0, max_idx: 0 }
     }
 
     #[inline]
     fn process_peak(&mut self, peak: f32) -> f32 {
-        self.window[self.cursor] = peak;
-        self.cursor = (self.cursor + 1) % self.window.len();
-        let mut mx = self.threshold;
-        for &v in &self.window {
-            if v > mx {
-                mx = v;
+        let idx = self.cursor;
+        self.window[idx] = peak;
+        self.cursor = if idx + 1 == self.window.len() { 0 } else { idx + 1 };
+        if peak >= self.max_val {
+            self.max_val = peak;
+            self.max_idx = idx;
+        } else if idx == self.max_idx {
+            let mut mx = 0.0f32;
+            let mut mi = 0usize;
+            for (i, &v) in self.window.iter().enumerate() {
+                if v >= mx {
+                    mx = v;
+                    mi = i;
+                }
             }
+            self.max_val = mx;
+            self.max_idx = mi;
         }
-        self.threshold / mx
+        self.threshold / self.max_val.max(self.threshold)
     }
 
     fn gain_window(&self) -> Vec<f32> {
@@ -867,14 +934,17 @@ impl AppleLimiterTarget48 {
     fn reset(&mut self) {
         self.window.fill(0.0);
         self.cursor = 0;
+        self.max_val = 0.0;
+        self.max_idx = 0;
     }
 }
 
 struct AppleControlFreakLimiter48 {
     peak: AppleLimiterPeak48,
     target: AppleLimiterTarget48,
+    taps_len: usize,
+    taps_rev_padded: Vec<f32>,
     release: AppleLimiterReleaseControl48,
-    taps: Vec<f32>,
     gain_history: Vec<f32>,
     delay: Vec<[f32; 2]>,
     gain_cursor: usize,
@@ -892,7 +962,15 @@ impl AppleControlFreakLimiter48 {
     fn new(p: LimiterParams) -> Result<Self> {
         let target = AppleLimiterTarget48::new(p);
         let taps = target.gain_window();
-        let gain_history = vec![0.0f32; (taps.len() + 3) & !3usize];
+        let taps_len = taps.len();
+        let taps_pad = ((taps_len + 3) & !3usize).max(4);
+        let mut taps_rev_padded = vec![0.0f32; taps_pad];
+        for j in 0..taps_len {
+            taps_rev_padded[j] = taps[taps_len - 1 - j];
+        }
+        let gh_len = taps_pad;
+        // 双倍镜像缓冲 + 4 零尾垫，消除平滑 FIR 中的取模与越界风险
+        let gain_history = vec![0.0f32; gh_len * 2 + 4];
         let delay = vec![[0.0f32; 2]; target.lookahead];
         let minimum_fast = (-p.min_fast_gain_db * 0.115129255).exp();
         if delay.is_empty() || !minimum_fast.is_finite() || minimum_fast <= 0.0 || minimum_fast > 1.0 {
@@ -901,8 +979,9 @@ impl AppleControlFreakLimiter48 {
         Ok(Self {
             peak: AppleLimiterPeak48::new(p.true_peak),
             target,
+            taps_len,
+            taps_rev_padded,
             release: AppleLimiterReleaseControl48::new(),
-            taps,
             gain_history,
             delay,
             gain_cursor: 0,
@@ -966,7 +1045,8 @@ impl AppleControlFreakLimiter48 {
             } else {
                 self.slow_active = false;
             }
-            let gh_len = self.gain_history.len();
+            let gh_len = self.taps_rev_padded.len();
+            let taps_len = self.taps_len;
             for i in 0..len {
                 let mut s = slow_targets[i];
                 if smooth_slow {
@@ -977,13 +1057,38 @@ impl AppleControlFreakLimiter48 {
                     };
                     s = self.slow;
                 }
-                self.gain_history[self.gain_cursor] = gain[i] * s;
-                let mut smoothed = 0.0f32;
-                for (k, &tap) in self.taps.iter().enumerate() {
-                    smoothed += tap * self.gain_history[(self.gain_cursor + gh_len - k) % gh_len];
-                }
+                let gc = self.gain_cursor;
+                let sample = gain[i] * s;
+                self.gain_history[gc] = sample;
+                self.gain_history[gc + gh_len] = sample;
+                let start = gc + gh_len - (taps_len - 1);
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                let smoothed = unsafe {
+                    let h = self.gain_history.as_ptr().add(start);
+                    let t = self.taps_rev_padded.as_ptr();
+                    let mut acc = f32x4_splat(0.0);
+                    let mut j = 0usize;
+                    while j < gh_len {
+                        let hv = core::ptr::read_unaligned(h.add(j) as *const v128);
+                        let tv = core::ptr::read_unaligned(t.add(j) as *const v128);
+                        acc = f32x4_add(acc, f32x4_mul(hv, tv));
+                        j += 4;
+                    }
+                    f32x4_extract_lane::<0>(acc)
+                        + f32x4_extract_lane::<1>(acc)
+                        + f32x4_extract_lane::<2>(acc)
+                        + f32x4_extract_lane::<3>(acc)
+                };
+                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                let smoothed = {
+                    let mut acc = 0.0f32;
+                    for j in 0..taps_len {
+                        acc += self.taps_rev_padded[j] * self.gain_history[start + j];
+                    }
+                    acc
+                };
                 gain[i] = smoothed;
-                self.gain_cursor = (self.gain_cursor + 1) % gh_len;
+                self.gain_cursor = if gc + 1 == gh_len { 0 } else { gc + 1 };
             }
         }
         for i in 0..len {
