@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## v0.7.9 (2026-12-21)
+
+### New
+- ✨ Added an on-demand **Copy as n-m3u8dl-re command** modal dialog to each quality row's More menu on the song page (desktop modal / mobile bottom sheet): parses media m3u8 key segment ranges and extracts 16-byte AES keys via `hook.wasm` (new `hook_key_bytes` export) or license, with live toggles for **PowerShell / Bash / CMD**, **Multi-line / One-line** layout, temp-file cleanup and custom filename; offers `n-m3u8dl-re 0.6+` (`merge` to non-fragmented `.m4a`, routing Dolby Atmos through `.mp4` to preserve JOC before renaming) and `n-m3u8dl-re + ffmpeg` styles for dual-key FairPlay (`cbcs`), `n-m3u8dl-re` and single-command `ffmpeg` direct styles for single-key Widevine AAC-LC (`cenc`), plus a collapsible key & segment details panel with per-field copy
+
+### Changed
+- ⚡ Removed vendored `crates/temari` white-box execution in favor of standard AES-128-CBC FairPlay sample decryption: `crates/am-mp4` and `serverless/core.mjs` parse compact `aes128cbc`, additive `aesKey`/`aesIv` and legacy `wrapper-lite` x86_64 white-box templates (GF(2) bijection + Td mask + K10 inverse key schedule with fail-closed K10/K0 cross-check), replacing the 40 KB embedded prefetch white-box blob with its 32-byte key/IV and shrinking `web/decrypt/hook.wasm` from 213 KB to 101 KB; Rust and serverless backends negotiate `?format=aes128cbc` (with 400 fallback) when `/status` advertises `aes128cbc` support and normalize `/key` responses to compact payloads
+
 ## v0.7.8 (2026-12-20)
 
 ### New

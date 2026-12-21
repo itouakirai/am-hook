@@ -1,5 +1,13 @@
 # 更新日志
 
+## v0.7.9 (2026-12-21)
+
+### 新功能
+- ✨ 歌曲页音质行新增「复制为 n-m3u8dl-re 命令」对话框（按需加载，桌面居中卡片 / 手机贴底面板）：自动解析 media m3u8 分片边界并经 `hook.wasm`（新增 `hook_key_bytes` 导出）或 license 提取 16 字节 AES 密钥，支持在 **PowerShell / Bash / CMD**、**多行 / 单行**排版、清理临时文件与自定义文件名之间实时切换；FairPlay（双密钥 `cbcs`）提供 `n-m3u8dl-re 0.6+`（`merge` 合并非碎片 `.m4a`，Dolby Atmos 自动经 `.mp4` 中转保留 JOC 后改名）与 `n-m3u8dl-re + ffmpeg` 两种样式，Widevine AAC-LC（单密钥 `cenc`）提供 `n-m3u8dl-re` 与单条 `ffmpeg` 直出两种样式，并附可折叠的密钥与分片详情单项复制
+
+### 变更
+- ⚡ 移除 `crates/temari` 白盒执行依赖，改为标准 AES-128-CBC FairPlay 解密：在 `crates/am-mp4` 与 `serverless/core.mjs` 中支持解析紧凑 `aes128cbc`、附加 `aesKey`/`aesIv` 及旧版 `wrapper-lite` x86_64 白盒模板（GF(2) 线性映射 + Td 掩码 + K10 反推并 fail-closed 交叉校验 K0），用 32 字节预取密钥/IV 替换 40 KB 内嵌白盒表，`web/decrypt/hook.wasm` 体积由 213 KB 降至 101 KB；Rust 与 serverless 后端在 `/status` 通告支持 `aes128cbc` 时自动协商 `?format=aes128cbc`（400 自动回退）并将 `/key` 响应统一归一化为紧凑格式
+
 ## v0.7.8 (2026-12-20)
 
 ### 新功能
