@@ -1,6 +1,6 @@
 // Live source-repair regression. Start am-hook with wrapper-lite, then:
 // AM_HOOK_URL=http://127.0.0.1:8888 node tests/live/alac_source_recovery.cjs <playwright-path>
-// Compares browser workers with unmodified temari plaintext.
+// Compares browser workers with unmodified FairPlay AES-128-CBC plaintext.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { chromium } = require(process.argv[2] || 'playwright');
@@ -21,12 +21,12 @@ const origin = process.env.AM_HOOK_URL || 'http://127.0.0.1:8888';
   try {
     const page = await browser.newPage();
     await page.exposeFunction('setTemplate', json => {
-      handle = input(Buffer.from(json), (ptr, len) => w.hook_template_load(ptr, len));
+      handle = input(Buffer.from(json), (ptr, len) => w.hook_key_load(ptr, len));
       assert(handle);
     });
     await page.exposeFunction('verifySource', (encrypted, clear, prefetch) => {
       const before = input(Buffer.from(encrypted, 'base64'), (ptr, len) => {
-        assert.equal(w.hook_decrypt_fragment(prefetch ? w.hook_prefetch_template() : handle, ptr, len), 1);
+        assert.equal(w.hook_decrypt_fragment(prefetch ? w.hook_prefetch_key() : handle, ptr, len), 1);
         return Buffer.from(new Uint8Array(w.memory.buffer, ptr, len));
       });
       const after = Buffer.from(clear, 'base64');
@@ -83,7 +83,7 @@ const origin = process.env.AM_HOOK_URL || 'http://127.0.0.1:8888';
     assert.equal(repaired, 25);
     console.log('PASS: 25 repaired packets, unchanged PCM and byte offsets');
   } finally {
-    if (handle) w.hook_template_free(handle);
+    if (handle) w.hook_key_free(handle);
     await browser.close();
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

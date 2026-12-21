@@ -51,7 +51,7 @@ Page URLs (see [Pages](guide.md#pages)) all return the single-page app `app.html
 |---|---|
 | `GET /status` | wrapper-lite status and available regions (one result shared by all clients for 10 s) |
 | `GET /parse/song/<adamId>` | Song master m3u8 URL from wrapper-lite `/m3u8` (`{"code":0,"data":{"masterUrl":…}}`); the browser fetches and parses the master |
-| `GET /key?adamId=<adamId>&uri=<skd-uri>` | Song track decryption template JSON from wrapper-lite `/key` |
+| `GET /key?adamId=<adamId>&uri=<skd-uri>` | Song track decryption key normalized to compact AES-128-CBC JSON (`{"arch":"aes128cbc","key":"…","iv":"…"}`), supporting both compact payloads and legacy wrapper-lite x86_64 white-box templates |
 | `GET /lyrics/<adamId>?language=<tag>` | TTML lyrics from wrapper-lite `/lyrics`, XML unchanged; 404 when the song has none. Optional `language` is the catalog language of the song's storefront (the chosen one, or the storefront default such as `zh-Hans-CN`) |
 | `GET /parse/mv/<adamId>` | MV master playlist text and final CDN URL |
 | `GET /parse/mv-master?url=<master URL>` | Same, for a master URL the page got from a local wrapper-lite; only `apple.com` HTTPS URLs are accepted |

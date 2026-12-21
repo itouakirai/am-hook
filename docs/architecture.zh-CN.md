@@ -30,7 +30,7 @@ flowchart LR
 
 1. 从 wrapper-lite 取得 master m3u8 地址后，浏览器直接从 Apple CDN 获取 master 并解析出各音质变体（`web/wrapper.js`）。
 2. 直接从 `aod.itunes.apple.com` 获取 media m3u8（CDN 允许跨域和 Range 请求），解析出 init 段、各分片的字节范围，以及每个分片对应的 key。
-3. 预取 key（`skd://itunes.apple.com/P000000000/s1/e1`）下的分片（通常只有第一个，也可能更多）使用内嵌在 wasm 中的模板，播放列表换成轨道 key 后，其余分片使用经 `/key` 获取的轨道模板。
+3. 预取 key（`skd://itunes.apple.com/P000000000/s1/e1`）下的分片（通常只有第一个，也可能更多）使用内嵌在 wasm 中的 AES-128-CBC 预取密钥，播放列表换成轨道 key 后，其余分片使用经 `/key` 获取的轨道密钥（兼容紧凑 `aes128cbc` 与传统 wrapper-lite 的 x86_64 白盒模板，均提取为 AES-128-CBC 密钥与 IV 后解密）。
 4. 分片用 Range 请求拉取，交给 Worker 池（每个 Worker 一个 `hook.wasm` 实例）原地解密；解密逻辑位于 `crates/am-mp4`。
 5. **播放**：浏览器支持原编码时，解密后的分片直接喂给 MSE。不支持 ALAC 但支持 FLAC-in-MP4 时，按需加载 `flac.wasm`，把 ALAC packet 无损转成 FLAC frame 并重新封装成较小的 fMP4 fragment。EC-3 在 MSE 支持时直接播放，否则由 `ec3/decode-worker.js` 按需加载 `joc.wasm` 内置的纯 Rust 无 FFmpeg E-AC-3 解码器，通过 Web Audio 播放 5.1/7.1 声道 PCM（不渲染 Atmos 对象）。开启 JOC 对象渲染时由 `joc/decode-worker.js` 将原始 E-AC-3 数据包直接送入 `joc.wasm`（`crates/joc-core`），一次性完成 E-AC-3 解码、受保护 EMDF 校验、JOC 16 对象重建与所选引擎渲染；有 AudioWorklet 时分片只拆成 syncframe 排队，按 `joc/output-worklet.js` 报回的播放进度逐帧渲染（只提前约 0.1 秒，空间声场的转头、走动等立刻听到），音频经 MessagePort 从 Worker 直接送到 AudioWorklet；否则每个约 15 秒的分片分批渲染、到一批排一批。Seek 时从目标前 64 个 syncframe 重新开始渲染（分片中更早的帧直接跳过，不解码）。拖动时直接定位到对应原始分片。
 6. **下载**：4 路并发拉取和解密，结果按原始偏移写入 OPFS 临时文件，完成后像参考下载器的 `DefragmentMP4` 那样转为 progressive MP4（`M4A ` ftyp，`moov` 位于媒体数据之前），再交给浏览器保存。不支持 OPFS 时退回内存 Blob。
@@ -67,7 +67,7 @@ box 处理：FairPlay 元数据 box（`sinf`、`senc`、`saiz`、`saio`、`pssh`
 
 | 功能 | 浏览器（`web/`） | 服务端与 crate |
 |---|---|---|
-| 歌曲播放与 FairPlay 解密 | `decrypt/`（播放列表、Worker 池、模板）、`player/player.js`（播放引擎与队列）、`wrapper.js`（解析 master） | `src/handlers.rs`（`/parse/song`、`/key`）、`crates/am-mp4`、`crates/am-wasm`、`crates/temari` |
+| 歌曲播放与 FairPlay 解密 | `decrypt/`（播放列表、Worker 池、密钥加载）、`player/player.js`（播放引擎与队列）、`wrapper.js`（解析 master） | `src/handlers.rs`（`/parse/song`、`/key`）、`crates/am-mp4`、`crates/am-wasm` |
 | 没有 master 的 AAC-LC 歌曲（Widevine） | `wrapper.js`（`songMaster`）、`media/` | `src/handlers.rs`（`/mv/webplayback`、`/mv/license`）、`crates/am-media`（`widevine.rs`） |
 | ALAC 包尾修复与 ALAC 检测 | `alac-check.mjs`、`views/alac-check-dialog.mjs`、`flac/` | `crates/am-alac`、`crates/am-flac-wasm`（`analysis.rs`） |
 | 专辑区域检测 | `views/region-check-dialog.mjs`（入口在 `views/album.mjs`） | 只用 `/amp/v1/catalog`（`src/amp.rs`、`serverless/core.mjs`） |
@@ -135,13 +135,12 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
                        download-dialog.mjs、alac-check-dialog.mjs、region-check-dialog.mjs、
                        links.mjs（Apple Music / 编辑链接 → 本站页面）；首页拆为 home.mjs、search-results.mjs、categories.mjs
 crates/
-  am-mp4/              ISOBMFF 解析、box 修补、样本解密；内嵌预取密钥的模板
+  am-mp4/              ISOBMFF 解析、box 修补、FairPlay 白盒密钥提取与 AES-128-CBC 样本解密；内嵌预取密钥
   am-alac/             保守的 ALAC 包尾修复
   am-wasm/             am-mp4 的浏览器 C ABI（-> web/decrypt/hook.wasm）
   am-flac-wasm/        ALAC 解码与 FLAC 帧写入；ALAC 检测的 PCM 分析（-> web/flac/flac.wasm）
   am-media/            浏览器媒体核心：PlayReady、Widevine、CENC/CBCS、字幕修复、MP4 合并与 defrag
   am-media-wasm/       am-media 的浏览器 C ABI（-> web/media/media.wasm）
-  temari/              内置的 Temari FairPlay 解密库
   joc-core/            无 FFmpeg E-AC-3 解码器、受保护 EMDF、JOC 对象重建、Speaker 2.0、Dolby Rosella 与 Apple 空间音频耳机渲染
   joc-wasm/            joc-core 的浏览器 C ABI（-> web/joc/joc.wasm）
 serverless/            serverless 后端：core.mjs（对应 amp.rs 与 handlers.rs）、cloudflare.mjs（Worker 入口）

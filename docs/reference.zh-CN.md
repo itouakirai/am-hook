@@ -51,7 +51,7 @@
 |---|---|
 | `GET /status` | wrapper-lite 状态与可用地区（所有客户端共用同一结果 10 秒） |
 | `GET /parse/song/<adamId>` | 通过 wrapper-lite `/m3u8` 获取歌曲 master m3u8 的地址（`{"code":0,"data":{"masterUrl":…}}`），master 由浏览器获取并解析 |
-| `GET /key?adamId=<adamId>&uri=<skd-uri>` | 转发 wrapper-lite `/key` 返回的歌曲轨道解密模板 JSON |
+| `GET /key?adamId=<adamId>&uri=<skd-uri>` | 获取歌曲轨道解密密钥并转为紧凑 AES-128-CBC JSON（`{"arch":"aes128cbc","key":"…","iv":"…"}`），兼容紧凑密钥与传统 wrapper-lite x86_64 白盒模板 |
 | `GET /lyrics/<adamId>?language=<语言>` | 通过 wrapper-lite `/lyrics` 获取 TTML 歌词，原样返回 XML；没有歌词时返回 404。`language` 可选，为歌曲所在地区的曲库语言（选定的语言，否则为地区默认语言，如 `zh-Hans-CN`） |
 | `GET /parse/mv/<adamId>` | MV master 播放列表文本与最终 CDN 地址 |
 | `GET /parse/mv-master?url=<master 地址>` | 同上，master 地址由页面从本地 wrapper-lite 取得；只接受 `apple.com` 的 HTTPS 地址 |

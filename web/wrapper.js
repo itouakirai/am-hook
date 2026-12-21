@@ -70,6 +70,8 @@
 
   let settings = clean(null);
   try { settings = clean(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')); } catch {}
+  /** 本地 wrapper-lite 的 `/status` 是否通告支持紧凑 `aes128cbc` 密钥格式 */
+  let localAesKey = false;
   const listeners = new Set();
 
   /* ---------- 限流（429 / rate limited）后的共用冷却 ----------
@@ -387,6 +389,7 @@
         try { url = new URL(value.url); } catch { throw new Error(t('wrapper.badUrl')); }
         if (!/^https?:$/.test(url.protocol)) throw new Error(t('wrapper.badUrl'));
       }
+      if (value.url !== settings.url || value.local !== settings.local) localAesKey = false;
       settings = value;
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch {}
       listeners.forEach((fn) => fn(AmWrapper.settings));
@@ -406,6 +409,8 @@
       if (state === 'denied') throw Object.assign(new Error(t('wrapper.lnaDenied')), { lna: state });
       if (state === 'prompt' && !interactive) throw Object.assign(new Error(t('wrapper.lnaPrompt')), { lna: state });
       const data = await localJson('/status');
+      const formats = data && data.capabilities && data.capabilities.keyFormats;
+      localAesKey = Array.isArray(formats) && formats.includes('aes128cbc');
       return { regions: ((data && data.regions) || []).map(String) };
     },
 
@@ -444,7 +449,21 @@
     },
 
     async key(adamId, uri) {
-      if (settings.local) return JSON.stringify(await localJson(`/key?${query({ adamId, uri })}`));
+      if (settings.local) {
+        const askAes = localAesKey;
+        let { res, text } = await localRequest(`/key?${query(askAes ? { adamId, uri, format: 'aes128cbc' } : { adamId, uri })}`);
+        let payload = null;
+        try { payload = JSON.parse(text); } catch {}
+        if (askAes && (res.status === 400 || (payload && payload.code === 400))) {
+          localAesKey = false;
+          ({ res, text } = await localRequest(`/key?${query({ adamId, uri })}`));
+          payload = null;
+          try { payload = JSON.parse(text); } catch {}
+        }
+        if (!payload || typeof payload !== 'object') throw failure(res.ok ? t('wrapper.invalid') : `wrapper-lite HTTP ${res.status}`, res);
+        if (payload.code !== 0) throw failure(payload.msg || `wrapper-lite HTTP ${res.status}`, res, payload.msg);
+        return JSON.stringify(payload.data);
+      }
       const res = await fetch(`/key?${query({ adamId, uri })}`);
       const text = await res.text();
       if (!res.ok) {

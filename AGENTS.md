@@ -13,7 +13,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 |---|---|
 | `src/` | 服务端：`lib.rs` 路由 → `handlers.rs`（页面外壳、wrapper-lite 转发）/ `amp.rs`（曲库代理、电台）/ `assets.rs`（内嵌前端） |
 | `web/` | 浏览器应用，按功能分目录：`player/` `decrypt/` `media/` `flac/` `ec3/` `joc/` `mv/` `download/` `lyrics/` `views/`，根目录是外壳与全局服务 |
-| `crates/` | wasm 与媒体核心：`am-mp4`/`am-wasm`/`temari`（FairPlay）、`am-media`(-wasm)（PlayReady/Widevine/CENC/defrag）、`am-alac`、`am-flac-wasm`、`joc-core`/`joc-wasm` |
+| `crates/` | wasm 与媒体核心：`am-mp4`/`am-wasm`（FairPlay AES-128-CBC 解密与白盒密钥提取）、`am-media`(-wasm)（PlayReady/Widevine/CENC/defrag）、`am-alac`、`am-flac-wasm`、`joc-core`/`joc-wasm` |
 | `serverless/` `api/` | serverless 后端，`core.mjs` 是 `amp.rs` + `handlers.rs` 的 JS 对应实现 |
 | `tests/` | `*.rs`（cargo）、`unit/`（Node，CI）、`ui/`（Playwright 离线）、`live/`（需真实环境）、`support/`、`run.mjs` |
 | `vendor/` `scripts/` | 生成 `web/` 文件的第三方源码与构建脚本 |

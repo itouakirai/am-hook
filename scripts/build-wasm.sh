@@ -7,7 +7,7 @@
 # 修改 crates/ 下任一相关 crate 后需重新运行并提交产物。
 # 需要：rustup target add wasm32-unknown-unknown，以及 wasm-opt（binaryen）。WASM_OPT 可指定 wasm-opt 命令，
 # 例如 WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"；没有 wasm-opt 时产物明显更大，不要提交。
-# hook.wasm、media.wasm 与 joc.wasm 用 Cargo.toml 的 wasm profile（按体积优化，解密热点与 joc-core 的 DSP 保持 opt-level 3）；
+# hook.wasm、media.wasm 与 joc.wasm 用 Cargo.toml 的 wasm profile（按体积优化，AES 与 joc-core 的 DSP 保持 opt-level 3）；
 # flac.wasm 的转码在播放路径上，保持 release（opt-level 3）。
 set -eu
 cd "$(dirname "$0")/.."

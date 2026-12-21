@@ -110,8 +110,8 @@ dependencies = [
 name = "am-mp4"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "am-alac",
- "temari",
 ]
 
 [[package]]
@@ -1948,10 +1948,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "temari"
-version = "0.3.1"
 
 [[package]]
 name = "thiserror"

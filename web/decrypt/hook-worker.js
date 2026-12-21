@@ -2,7 +2,7 @@
  * am-hook 浏览器端 Worker（由 decrypt.js 管理），消息格式 { id, op, ... } -> { id, ok, result | error }
  *
  *   decrypt     用 hook.wasm 原地处理一段数据并以 transfer 方式交回：
- *               kind=init 改写 init segment；kind=frag 用预取模板（key=prefetch）或轨道模板解密 fragment，
+ *               kind=init 改写 init segment；kind=frag 用预取密钥（key=prefetch）或轨道密钥（AES-128-CBC / x86 白盒转 AES）解密 fragment，
  *               带 cenc（{ key, init }：内容密钥与原始 init）时按 CENC/CBCS 解密
  *   file-open   在 OPFS 中创建下载文件并取得同步访问句柄（createSyncAccessHandle 只能在 Worker 中使用）
  *   file-write  把解密后的数据写到文件的指定偏移
@@ -10,10 +10,10 @@
  */
 'use strict';
 
-const MAX_TEMPLATES = 8;
+const MAX_KEYS = 8;
 let wasmPromise = null;
-/** keyUri -> 模板句柄，按插入顺序淘汰 */
-const templates = new Map();
+/** keyUri -> FairPlayKey 句柄，按插入顺序淘汰 */
+const keys = new Map();
 let file = null;
 
 /** Worker 取不到页面的 AmI18n：错误信息按每条消息附带的 lang 选择语言 */
@@ -81,19 +81,19 @@ function inWasm(w, bytes, fn) {
   }
 }
 
-function templateHandle(w, key, json) {
-  if (key === 'prefetch') return w.hook_prefetch_template();
-  const cached = templates.get(key);
+function keyHandle(w, key, json) {
+  if (key === 'prefetch') return w.hook_prefetch_key();
+  const cached = keys.get(key);
   if (cached) return cached;
   if (!json) throw new Error(msg('noTemplate'));
   let handle = 0;
-  inWasm(w, new TextEncoder().encode(json), (ptr, len) => { handle = w.hook_template_load(ptr, len); });
+  inWasm(w, new TextEncoder().encode(json), (ptr, len) => { handle = w.hook_key_load(ptr, len); });
   if (!handle) throw new Error(msg('template', lastError(w)));
-  templates.set(key, handle);
-  if (templates.size > MAX_TEMPLATES) {
-    const [oldKey, oldHandle] = templates.entries().next().value;
-    templates.delete(oldKey);
-    w.hook_template_free(oldHandle);
+  keys.set(key, handle);
+  if (keys.size > MAX_KEYS) {
+    const [oldKey, oldHandle] = keys.entries().next().value;
+    keys.delete(oldKey);
+    w.hook_key_free(oldHandle);
   }
   return handle;
 }
@@ -110,7 +110,7 @@ async function decrypt({ kind, key, template, cenc, init, buf }) {
         if (!w.hook_decrypt_cenc(initPtr, initLen, keyPtr, ptr, len)) throw new Error(msg('decrypt', lastError(w)));
       })));
     } else {
-      const handle = key ? templateHandle(w, key, template) : 0;
+      const handle = key ? keyHandle(w, key, template) : 0;
       inWasm(w, bytes, (ptr, len) => {
         if (handle && !w.hook_decrypt_fragment(handle, ptr, len)) throw new Error(msg('decrypt', lastError(w)));
         if (init) inWasm(w, new Uint8Array(init), (initPtr, initLen) => {
@@ -122,7 +122,7 @@ async function decrypt({ kind, key, template, cenc, init, buf }) {
     // wasm 内部 panic 后实例状态不可信，下次重新加载
     if (err instanceof WebAssembly.RuntimeError) {
       wasmPromise = null;
-      templates.clear();
+      keys.clear();
     }
     throw err;
   }

@@ -2,36 +2,12 @@
 //! 保证 HTTP Range 偏移与上游完全一致。
 
 use std::ops::Range;
-use std::sync::OnceLock;
 
 mod alac;
+mod fairplay;
+
 pub use alac::{alac_track, repair_alac_fragment, AlacTrack};
-
-pub use temari::rounds::Template;
-pub use temari::template::template_from_json;
-use temari::rounds::{decrypt_ranges_in_place, decrypt_ranges_par, R1Entry, CTX_SIZE, ST_SIZE};
-
-/// 预取 key：每条轨道开头的 fragment 使用（通常只有第一个，也可能更多），之后换成轨道 key
-pub const PREFETCH_KEY_URI: &str = "skd://itunes.apple.com/P000000000/s1/e1";
-
-/// 预取模板的二进制形式（比 base64 JSON 小约 15 KB，wasm 也随之变小）：
-/// ctx[CTX_SIZE] | st_init[ST_SIZE] u32 LE | rdx rcx rax r9 rbp u32 LE。
-/// 由 `prefetch_template.json`（wrapper-lite /key 的原始格式）生成，测试保证两者一致。
-const PREFETCH_TEMPLATE_BIN: &[u8; CTX_SIZE + ST_SIZE * 4 + 20] = include_bytes!("prefetch_template.bin");
-
-/// 内嵌的预取 key 解密模板（首次调用时解析）
-pub fn prefetch_template() -> &'static Template {
-    static PREFETCH: OnceLock<Template> = OnceLock::new();
-    PREFETCH.get_or_init(|| {
-        let (ctx, rest) = PREFETCH_TEMPLATE_BIN.split_at(CTX_SIZE);
-        let (st, entry) = rest.split_at(ST_SIZE * 4);
-        let word = |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
-        let mut st_init = [0u32; ST_SIZE];
-        st_init.iter_mut().enumerate().for_each(|(i, v)| *v = word(st, i));
-        let r1_entry = R1Entry { rdx: word(entry, 0), rcx: word(entry, 1), rax: word(entry, 2), r9: word(entry, 3), rbp: word(entry, 4) };
-        Template::new(ctx.to_vec(), st_init, r1_entry)
-    })
-}
+pub use fairplay::{key_from_json, prefetch_key, FairPlayKey, PREFETCH_KEY_URI};
 
 #[derive(Debug, Clone, Copy)]
 struct BoxHeader {
@@ -82,7 +58,7 @@ fn be_u64(buf: &[u8], pos: usize) -> u64 {
 }
 
 /// 待改写的 box 类型：(box 起始偏移, 新类型)。先只读扫描收集，再统一写入，
-/// 这样同一套逻辑既能原地改写（wasm），也能写到副本里（服务端并行解密）。
+/// 这样同一套逻辑既能原地改写（wasm），也能写到副本里。
 type Renames = Vec<(usize, [u8; 4])>;
 
 fn apply_renames(buf: &mut [u8], renames: &Renames) {
@@ -151,22 +127,20 @@ fn patch_trak(src: &[u8], trak: &BoxHeader, renames: &mut Renames, wipes: &mut V
 /// 解密一个媒体分片 (moof + mdat)：
 /// 1. 解析 tfhd/trun 得到每个 sample 的字节范围；
 /// 2. 将 senc/saiz/saio、'seig'/'seam' 类型的 sgpd/sbgp 以及 pssh 改为等长 free box；
-/// 3. 用 temari 线程池并行解密全部 sample，写入副本返回。
-///
-/// CPU 密集，调用方应放在阻塞线程中执行。
-pub fn decrypt_fragment(frag: &[u8], tmpl: &Template) -> Result<Vec<u8>, String> {
-    let (samples, renames) = scan_fragment(frag)?;
+/// 3. 按 FairPlay SAMPLE-AES（AES-128-CBC）解密全部 sample，写入副本返回。
+pub fn decrypt_fragment(frag: &[u8], key: &FairPlayKey) -> Result<Vec<u8>, String> {
     let mut out = frag.to_vec();
-    apply_renames(&mut out, &renames);
-    decrypt_ranges_par(tmpl, frag, &samples, &mut out);
+    decrypt_fragment_in_place(&mut out, key)?;
     Ok(out)
 }
 
-/// `decrypt_fragment` 的原地单线程版本，供没有线程的环境（浏览器 wasm）使用。
-pub fn decrypt_fragment_in_place(frag: &mut [u8], tmpl: &Template) -> Result<(), String> {
+/// `decrypt_fragment` 的原地版本，供浏览器 wasm 使用。
+pub fn decrypt_fragment_in_place(frag: &mut [u8], key: &FairPlayKey) -> Result<(), String> {
     let (samples, renames) = scan_fragment(frag)?;
     apply_renames(frag, &renames);
-    decrypt_ranges_in_place(tmpl, frag, &samples);
+    for r in samples {
+        key.decrypt_sample_in_place(&mut frag[r]);
+    }
     Ok(())
 }
 
@@ -369,7 +343,7 @@ mod tests {
         assert_eq!(frag.len(), moof_len);
         frag.extend_from_slice(&mk_box(b"mdat", &[0xAB; 64]));
 
-        let out = decrypt_fragment(&frag, prefetch_template()).unwrap();
+        let out = decrypt_fragment(&frag, prefetch_key()).unwrap();
         assert_eq!(out.len(), frag.len());
         assert!(!out.windows(4).any(|w| w == b"senc"));
         assert!(out.windows(4).any(|w| w == b"roll"), "non-encryption sgpd must be kept");
@@ -377,35 +351,13 @@ mod tests {
         assert_ne!(&out[moof_len + 8..], &frag[moof_len + 8..], "mdat samples must be decrypted");
 
         let mut in_place = frag.clone();
-        decrypt_fragment_in_place(&mut in_place, prefetch_template()).unwrap();
-        assert_eq!(in_place, out, "in-place (wasm) path must match the parallel path");
+        decrypt_fragment_in_place(&mut in_place, prefetch_key()).unwrap();
+        assert_eq!(in_place, out, "in-place (wasm) path must match decrypt_fragment");
     }
 
     #[test]
     fn test_decrypt_fragment_rejects_garbage() {
-        assert!(decrypt_fragment(&[0u8; 32], prefetch_template()).is_err());
-        assert!(decrypt_fragment_in_place(&mut [0u8; 32], prefetch_template()).is_err());
-    }
-
-    #[test]
-    fn test_prefetch_template_loads() {
-        assert_eq!(prefetch_template().ctx.len(), temari::rounds::CTX_SIZE);
-    }
-
-    /// prefetch_template.bin 必须与 prefetch_template.json 解析出的模板一致。
-    /// 更新 JSON 后用 `AM_UPDATE_PREFETCH_TEMPLATE=1 cargo test -p am-mp4 prefetch_template_bin` 重新生成。
-    #[test]
-    fn test_prefetch_template_bin_matches_json() {
-        let t = template_from_json(include_str!("prefetch_template.json")).unwrap();
-        let mut bin = t.ctx.clone();
-        bin.extend(t.st_init.iter().flat_map(|v| v.to_le_bytes()));
-        let e = &t.r1_entry;
-        bin.extend([e.rdx, e.rcx, e.rax, e.r9, e.rbp].iter().flat_map(|v| v.to_le_bytes()));
-        if std::env::var_os("AM_UPDATE_PREFETCH_TEMPLATE").is_some() {
-            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/prefetch_template.bin"), &bin).unwrap();
-        }
-        assert!(bin[..] == PREFETCH_TEMPLATE_BIN[..], "prefetch_template.bin is stale");
-        let f = prefetch_template();
-        assert_eq!((f.ctx.as_slice(), &f.st_init[..]), (t.ctx.as_slice(), &t.st_init[..]));
+        assert!(decrypt_fragment(&[0u8; 32], prefetch_key()).is_err());
+        assert!(decrypt_fragment_in_place(&mut [0u8; 32], prefetch_key()).is_err());
     }
 }

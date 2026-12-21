@@ -25,6 +25,8 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
     let wrapperActive = 0;
     let wrapperPeak = 0;
     let wrapperDelay = 60;
+    let wrapperCaps = null;
+    let rejectAesFormat = false;
     await context.route('**/*', async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -35,11 +37,15 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
         wrapperPeak = Math.max(wrapperPeak, wrapperActive);
         await new Promise((resolve) => setTimeout(resolve, wrapperDelay));
         wrapperActive--;
-        const json = (body) => route.fulfill({ headers: cors, json: body });
+        const json = (body, status = 200) => route.fulfill({ status, headers: cors, json: body });
         switch (url.pathname) {
-          case '/status': return json({ code: 0, msg: 'SUCCESS', data: { regions: ['jp', 'us'] } });
+          case '/status': return json({ code: 0, msg: 'SUCCESS', data: { regions: ['jp', 'us'], ...(wrapperCaps ? { capabilities: wrapperCaps } : {}) } });
           case '/m3u8': return json({ code: 0, data: { m3u8: 'https://aod.test/itunes-assets/P100_default.m3u8' } });
-          case '/key': return json({ code: 0, data: { ctx: 'Y3R4', state: 'c3RhdGU=', rcx: '0x1' } });
+          case '/key': {
+            if (rejectAesFormat && url.searchParams.get('format') === 'aes128cbc') return json({ code: 400, msg: 'format disabled' }, 400);
+            if (url.searchParams.get('format') === 'aes128cbc') return json({ code: 0, data: { arch: 'aes128cbc', key: 'Mrit4XaeJrH/uJhjUnk/xg', iv: 'Af2ae1X7cCHsKnQh44oh9w' } });
+            return json({ code: 0, data: { ctx: 'Y3R4', state: 'c3RhdGU=', rcx: '0x1' } });
+          }
           case '/lyrics': return url.searchParams.get('adamId') === '1'
             ? json({ code: 404, msg: 'no lyrics' })
             : json({ code: 0, data: { lyrics: '<tt>lyrics</tt>' } });
@@ -133,6 +139,27 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
     assert.deepEqual(JSON.parse(wrapperRequests[4].body), { adamId: '5', uri: 'data:;base64,Yg==', challenge: 'YQ==', 'drm-type': 'pr' });
     // The MV master is still fetched by am-hook
     assert.deepEqual(serverRequests, ['/parse/mv-master?url=https%3A%2F%2Fplay.itunes.apple.com%2FWebObjects%2FMZPlay.woa%2Fhls%2Fmaster.m3u8']);
+
+    // When /status advertises aes128cbc (hiro-manager), local /key requests format=aes128cbc and falls back on 400
+    await page.waitForTimeout(1100);
+    wrapperRequests.length = 0;
+    wrapperCaps = { key: true, keyFormats: ['aes128cbc', 'x86'] };
+    const aesRes = await page.evaluate(async () => {
+      await window.AmWrapper.status();
+      return JSON.parse(await window.AmWrapper.key('123', 'skd://itunes.apple.com/P100/k1'));
+    });
+    assert.equal(aesRes.arch, 'aes128cbc');
+    assert.match(wrapperRequests.at(-1).path, /format=aes128cbc/);
+    await page.waitForTimeout(1100);
+    wrapperRequests.length = 0;
+    rejectAesFormat = true;
+    const fallbackRes = await page.evaluate(async () => JSON.parse(await window.AmWrapper.key('123', 'skd://itunes.apple.com/P100/k1')));
+    assert.deepEqual(fallbackRes, { ctx: 'Y3R4', state: 'c3RhdGU=', rcx: '0x1' });
+    assert.equal(wrapperRequests.length, 2);
+    assert.match(wrapperRequests[0].path, /format=aes128cbc/);
+    assert(!wrapperRequests[1].path.includes('format='));
+    rejectAesFormat = false;
+    wrapperCaps = null;
 
     // Rate (3/s) and concurrency (2) limits apply to the local wrapper-lite
     // 先等过上面请求所在的 1 秒窗口；响应放慢，能看出同时进行的请求数

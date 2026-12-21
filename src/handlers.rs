@@ -283,8 +283,8 @@ pub struct KeyQuery {
     pub uri: String,
 }
 
-/// 浏览器端解密所需的轨道模板：转发 wrapper-lite `/key` 返回的 `data`。
-/// 预取 key 的模板已内嵌在 wasm 中，不经过这里。
+/// 浏览器端解密所需的轨道密钥（紧凑 AES-128-CBC JSON）：从 wrapper-lite `/key` 获取紧凑密钥或将 x86 白盒模板转为 AES 后返回。
+/// 预取密钥已内嵌在 wasm 中，不经过这里。
 pub async fn key_handler(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(query): axum::extract::Query<KeyQuery>,
@@ -334,6 +334,7 @@ pub async fn status_handler(State(state): State<Arc<AppState>>) -> Response<Body
         Ok(reply) => {
             if let Ok(value) = reply.json::<serde_json::Value>() {
                 if value.get("code").and_then(serde_json::Value::as_i64) == Some(0) {
+                    state.wrapper.update_capabilities(&value);
                     note = format!("regions {}", log::regions_summary(&value));
                     status = StatusCode::OK;
                     body["code"] = json!(0);

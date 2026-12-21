@@ -167,10 +167,11 @@ async function developerToken(platform, rejected) {
   return value;
 }
 
-/** 测试用：清空实例内存中的 token */
+/** 测试用：清空实例内存中的 token 与上游能力缓存 */
 export function resetTokenCache() {
   cachedToken = null;
   cooldowns.clear();
+  aesCapabilities.clear();
 }
 
 /* ---------- 上游 429 后的冷却（同 src/amp.rs 的 Cooldown） ---------- */
@@ -550,24 +551,199 @@ function parse(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-/** wrapper-lite 的 `{ code, msg, data }`：请求失败、HTTP 错误或 code 不为 0 时抛出错误 */
-async function wrapperData(wrapper, path) {
-  let reply;
-  try {
-    reply = await wrapperSend(wrapper, path, { timeout: 15000 });
-  } catch (error) {
-    throw new Error(`Request to wrapper-lite failed: ${error.message}`);
+/** 上游 `/status` 是否通告支持紧凑 `aes128cbc`（按 wrapper.base 记录） */
+const aesCapabilities = new Map();
+
+/* ---------- FairPlay /key 转 AES-128-CBC（同 crates/am-mp4/src/fairplay.rs） ---------- */
+
+const X86_CTX_SIZE = 0x8000;
+const X86_STATE_SIZE = 0x2000;
+const X86_TD_OFFSET = 19136;
+const X86_K0_SLOTS = [
+  0x3f8, 0x760, 0x5d8, 0x548, 0x430, 0x700, 0x578, 0x510,
+  0x348, 0x770, 0x780, 0x740, 0x4d8, 0x640, 0x560, 0x5c0,
+];
+const X86_IV_SLOTS = [
+  376, 400, 280, 992, 352, 392, 224, 288,
+  256, 208, 248, 264, 240, 232, 1040, 192,
+];
+const AES_SBOX = new Uint8Array([
+  0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+  0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+  0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+  0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+  0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+  0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+  0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+  0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+  0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+  0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+  0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+  0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+  0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+  0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+  0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+  0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+]);
+const AES_INV_SBOX = new Uint8Array(256);
+for (let i = 0; i < 256; i++) AES_INV_SBOX[AES_SBOX[i]] = i;
+const AES_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+function decodeBase64(raw) {
+  const clean = String(raw).replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(clean) || clean.replace(/=+$/, '').length % 4 === 1) {
+    throw new Error('invalid base64');
   }
-  if (!reply.ok) throw new Error(`wrapper-lite returned HTTP ${reply.status}: ${reply.text}`);
-  const payload = parse(reply.text);
-  if (!payload || typeof payload !== 'object') throw new Error('Failed to parse wrapper-lite JSON');
-  return { reply, payload };
+  const std = clean.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = std + '='.repeat((4 - (std.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const encodeBase64NoPad = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/=+$/, '');
+
+function decodeAesPair(keyB64, ivB64) {
+  const key = decodeBase64(keyB64);
+  if (key.byteLength !== 16) throw new Error(`aes key is ${key.byteLength} bytes, want 16`);
+  const iv = decodeBase64(ivB64);
+  if (iv.byteLength !== 16) throw new Error(`aes iv is ${iv.byteLength} bytes, want 16`);
+  return { arch: 'aes128cbc', key: encodeBase64NoPad(key), iv: encodeBase64NoPad(iv) };
+}
+
+function parseOptionalReg(name, val) {
+  if (val === undefined || val === null) return 0;
+  if (typeof val !== 'string') throw new Error(`key template ${name} must be a hex string`);
+  const clean = val.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{1,16}$/.test(clean)) throw new Error(`key template ${name} is not valid hex`);
+  return Number(BigInt(`0x${clean}`) & 0xffffffffn) >>> 0;
+}
+
+function gfMul(a, b) {
+  let r = 0;
+  for (let i = 0; i < 8; i++) {
+    if (b & 1) r ^= a;
+    a = ((a << 1) ^ (a & 0x80 ? 0x1b : 0)) & 0xff;
+    b >>>= 1;
+  }
+  return r;
+}
+
+function invertAes128KeySchedule(k10) {
+  let rk = new Uint8Array(k10);
+  for (let r = 9; r >= 0; r--) {
+    const prev = new Uint8Array(16);
+    for (let i = 0; i < 4; i++) {
+      prev[12 + i] = rk[12 + i] ^ rk[8 + i];
+      prev[8 + i] = rk[8 + i] ^ rk[4 + i];
+      prev[4 + i] = rk[4 + i] ^ rk[i];
+    }
+    prev[0] = rk[0] ^ AES_SBOX[prev[13]] ^ AES_RCON[r];
+    prev[1] = rk[1] ^ AES_SBOX[prev[14]];
+    prev[2] = rk[2] ^ AES_SBOX[prev[15]];
+    prev[3] = rk[3] ^ AES_SBOX[prev[12]];
+    rk = prev;
+  }
+  return rk;
+}
+
+/** 将 `/key` 响应的 `data`（紧凑 `aes128cbc`、`aesKey`/`aesIv` 或 x86_64 白盒模板）归一校验为紧凑 `aes128cbc` 对象 */
+export function normalizeKeyData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('key payload must be a JSON object');
+  if (data.arch === 'aes128cbc') {
+    if (typeof data.key !== 'string' || typeof data.iv !== 'string') throw new Error('aes128cbc payload requires key and iv');
+    return decodeAesPair(data.key, data.iv);
+  }
+  if (typeof data.aesKey === 'string' && typeof data.aesIv === 'string') {
+    try { return decodeAesPair(data.aesKey, data.aesIv); } catch (err) {
+      if (typeof data.ctx !== 'string') throw err;
+    }
+  }
+  if (typeof data.ctx !== 'string' || typeof data.state !== 'string') {
+    throw new Error('key payload has neither aes128cbc nor ctx/state fields');
+  }
+  const ctx = decodeBase64(data.ctx);
+  if (ctx.byteLength < X86_CTX_SIZE) throw new Error(`key template ctx is ${ctx.byteLength} bytes, want at least ${X86_CTX_SIZE}`);
+  const state = decodeBase64(data.state);
+  if (state.byteLength < X86_STATE_SIZE) throw new Error(`key template state is ${state.byteLength} bytes, want at least ${X86_STATE_SIZE}`);
+  const rcx = parseOptionalReg('rcx', data.rcx);
+  const rax = parseOptionalReg('rax', data.rax);
+  parseOptionalReg('rdx', data.rdx);
+  parseOptionalReg('r9', data.r9);
+  parseOptionalReg('rbp', data.rbp);
+
+  const s1 = ctx.subarray(0x5300, 0x5400);
+  const s2 = ctx.subarray(0x2ee0, 0x2fe0);
+  const tIn = ctx.subarray(0x4180, 0x4280);
+  const cIn = tIn[0];
+  const cOut = s1[0];
+  const L = new Uint8Array(256);
+  const Linv = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) { L[i] = tIn[i] ^ cIn; Linv[i] = s1[i] ^ cOut; }
+  if (L[0] !== 0) throw new Error('x86 tables are not a GF(2)-linear bijection');
+  for (let i = 1; i < 256; i++) {
+    const lb = i & -i;
+    if (L[i] !== (L[i ^ lb] ^ L[lb])) throw new Error('x86 tables are not a GF(2)-linear bijection');
+  }
+  for (let i = 0; i < 256; i++) {
+    if (Linv[L[i]] !== i) throw new Error('x86 tables are not a GF(2)-linear bijection');
+  }
+
+  const target = new Uint8Array(256);
+  for (let x = 0; x < 256; x++) target[x] = gfMul(AES_INV_SBOX[x], 0x0e);
+  const tdWord = (i) => {
+    const off = X86_TD_OFFSET + (i << 2);
+    return (ctx[off] | (ctx[off + 1] << 8) | (ctx[off + 2] << 16) | (ctx[off + 3] << 24)) >>> 0;
+  };
+  const checkCin = (cin) => {
+    for (let shift = 0; shift < 32; shift += 8) {
+      const c0 = Linv[(tdWord(L[0] ^ cin) >>> shift) & 0xff] ^ target[0];
+      let ok = true;
+      for (let x = 1; x < 256; x++) {
+        if ((Linv[(tdWord(L[x] ^ cin) >>> shift) & 0xff] ^ target[x]) !== c0) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+    return false;
+  };
+  let cin = checkCin(0xe5) ? 0xe5 : -1;
+  if (cin < 0) {
+    for (let c = 0; c < 256; c++) if (c !== 0xe5 && checkCin(c)) { cin = c; break; }
+  }
+  if (cin < 0) throw new Error('x86 Td input mask not found');
+
+  const stByte = (off) => state[X86_STATE_SIZE - off];
+  const b = (off) => s2[stByte(off)];
+  const z = (ctx[14573] ^ tIn[0]) & 0xff;
+  const rcx8 = (((s2[rcx & 0xff] << 16) >>> 0) ^ 0x4d0000) >>> 0;
+  const rax7 = (((((((rax ^ 14) >>> 0) << 8) >>> 0) - 0x51010000) >>> 0) ^ 0xaeff4300) >>> 0;
+  const rcx32 = (b(1280) ^ 0x4d) >>> 0;
+  const rcx40 = (((rax7 | rcx8 | rcx32) >>> 0) << 8) >>> 0;
+  const idx = [
+    b(888) ^ z ^ 0x4d, b(1736) ^ z ^ 0x4d, b(1304) ^ z ^ 0x4d, b(1680) ^ z ^ 0x4d,
+    b(760) ^ z ^ 0x4d, b(1712) ^ z ^ 0x4d, b(1128) ^ z ^ 0x4d, b(1288) ^ z ^ 0x4d,
+    ((rcx40 >>> 24) ^ z) & 0xff, ((rcx40 >>> 16) ^ z) & 0xff, ((rcx40 >>> 8) ^ z) & 0xff, b(1320) ^ z ^ 0x4d,
+    b(776) ^ z ^ 0x4d, b(1672) ^ z ^ 0x4d, b(1312) ^ z ^ 0x4d, b(1096) ^ z ^ 0x4d,
+  ];
+  const k10 = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) k10[i] = Linv[idx[i] ^ cin];
+  const keyBytes = invertAes128KeySchedule(k10);
+  for (let i = 0; i < 16; i++) {
+    const k0 = (s1[b(X86_K0_SLOTS[i]) ^ 0x4d] ^ 0x76) & 0xff;
+    if (keyBytes[i] !== k0) throw new Error('AES-128-CBC self-verification failed: x86 K10/K0 mismatch');
+  }
+  const ivBytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) ivBytes[i] = Linv[stByte(X86_IV_SLOTS[i])];
+  return { arch: 'aes128cbc', key: encodeBase64NoPad(keyBytes), iv: encodeBase64NoPad(ivBytes) };
 }
 
 async function status(wrapper) {
   try {
     const value = parse((await wrapperSend(wrapper, '/status')).text);
     if (value?.code === 0) {
+      const formats = value.data?.capabilities?.keyFormats;
+      aesCapabilities.set(wrapper.base, Array.isArray(formats) && formats.includes('aes128cbc'));
       return json(200, {
         code: 0,
         msg: typeof value.msg === 'string' ? value.msg : 'SUCCESS',
@@ -664,15 +840,35 @@ async function lyrics(wrapper, adamId, language, script) {
   });
 }
 
-/** 浏览器端解密所需的轨道模板：转发 wrapper-lite `/key` 返回的 `data` */
+/** 浏览器端解密所需的轨道密钥（紧凑 AES-128-CBC JSON）：从 wrapper-lite `/key` 获取紧凑密钥或将 x86 白盒模板转为 AES 后返回 */
 async function key(wrapper, adamId, uri) {
   if (!/^[0-9]+$/.test(adamId)) return fail(400, 'Invalid adamId');
   if (!uri.startsWith('skd://') || uri === PREFETCH_KEY_URI) return fail(400, 'Invalid key uri');
+  const fetchOnce = async (askAes) => {
+    let reply;
+    try {
+      const params = askAes ? { adamId, uri, format: 'aes128cbc' } : { adamId, uri };
+      reply = await wrapperSend(wrapper, `/key?${query(params)}`, { timeout: 15000 });
+    } catch (error) {
+      throw new Error(`Request to wrapper-lite failed: ${error.message}`);
+    }
+    return reply;
+  };
   try {
-    const { payload } = await wrapperData(wrapper, `/key?${query({ adamId, uri })}`);
+    const askAes = aesCapabilities.get(wrapper.base) === true;
+    let reply = await fetchOnce(askAes);
+    const parsed = reply.ok ? parse(reply.text) : null;
+    if (askAes && (reply.status === 400 || parsed?.code === 400)) {
+      aesCapabilities.set(wrapper.base, false);
+      reply = await fetchOnce(false);
+    }
+    if (!reply.ok) throw new Error(`wrapper-lite returned HTTP ${reply.status}: ${reply.text}`);
+    const payload = parse(reply.text);
+    if (!payload || typeof payload !== 'object') throw new Error('Failed to parse wrapper-lite JSON');
     if (payload.code !== 0) throw new Error(`wrapper-lite returned error code ${payload.code}: ${payload.msg ?? 'unknown error'}`);
     if (payload.data === undefined || payload.data === null) throw new Error("wrapper-lite response missing 'data' field");
-    return json(200, payload.data, { 'cache-control': 'private, max-age=3600' });
+    const compact = normalizeKeyData(payload.data);
+    return json(200, compact, { 'cache-control': 'private, max-age=3600' });
   } catch (error) {
     return fail(502, error.message);
   }

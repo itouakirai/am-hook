@@ -523,6 +523,7 @@ pub async fn check_wrapper(state: Arc<AppState>) {
     };
     match value {
         Ok(v) if v.get("code").and_then(serde_json::Value::as_i64) == Some(0) => {
+            wrapper.update_capabilities(&v);
             info!("wrapper-lite online · regions {}", regions_summary(&v));
         }
         Ok(v) => {

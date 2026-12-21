@@ -30,7 +30,7 @@ In the browser (`web/decrypt/decrypt.js`):
 
 1. With the master m3u8 URL from wrapper-lite, the browser fetches the master directly from the Apple CDN and parses its variants (`web/wrapper.js`).
 2. The media m3u8 is fetched directly from `aod.itunes.apple.com` (the CDN allows CORS and Range requests) and parsed into the init segment, fragment byte ranges and the key used by each fragment.
-3. Fragments under the prefetch key (`skd://itunes.apple.com/P000000000/s1/e1`, usually only the first one, sometimes more) use the template embedded in the wasm; once the playlist switches to the track key, the rest use the track template from `/key`.
+3. Fragments under the prefetch key (`skd://itunes.apple.com/P000000000/s1/e1`, usually only the first one, sometimes more) use the AES-128-CBC prefetch key embedded in the wasm; once the playlist switches to the track key, the rest use the track key from `/key` (accepting both compact `aes128cbc` payloads and legacy x86_64 white-box templates converted to AES-128-CBC).
 4. Fragments are fetched with Range requests and decrypted in place by a Worker pool (one `hook.wasm` instance per Worker). The decryption code lives in `crates/am-mp4`.
 5. **Playback**: decrypted fragments feed MSE when the original codec is supported. If ALAC is unavailable but FLAC-in-MP4 is, the on-demand `flac.wasm` losslessly converts ALAC packets to FLAC frames and remuxes them into small fMP4 fragments. EC-3 uses MSE when supported, otherwise the on-demand pure-Rust FFmpeg-free E-AC-3 decoder inside `joc.wasm` (`ec3/decode-worker.js`) plays 5.1/7.1 PCM through Web Audio (no Atmos object rendering). With JOC object rendering on, `joc/decode-worker.js` feeds raw E-AC-3 packets straight into `joc.wasm` (`crates/joc-core`), which decodes E-AC-3, verifies protected EMDF, rebuilds the 16 JOC objects, and runs the selected renderer; with AudioWorklet available, fragments are only split into queued syncframes that are rendered frame by frame along the playback position reported by `joc/output-worklet.js` (only ~0.1 s ahead, so the spatial scene's head turns and walking are heard at once), and the audio goes from the Worker straight to the AudioWorklet over a MessagePort; otherwise each ~15 s fragment is rendered in batches that are scheduled as they arrive. A seek restarts the renderer 64 syncframes before the target (earlier frames of the fragment are skipped without decoding). Seeking jumps to the matching source fragment.
 6. **Download**: 4 lanes fetch and decrypt concurrently and write each result at its original offset into an OPFS temporary file, which is then converted to a progressive MP4 like the reference downloader's `DefragmentMP4` (`M4A ` ftyp, `moov` before the media data) and handed to the browser to save. Without OPFS it falls back to in-memory Blobs.
@@ -67,7 +67,7 @@ Paths under `web/` are served at `/assets/<same path>`, so a URL in the browser'
 
 | Feature | Browser (`web/`) | Server and crates |
 |---|---|---|
-| Song playback and FairPlay decryption | `decrypt/` (playlists, Worker pool, templates), `player/player.js` (engines and queue), `wrapper.js` (master parsing) | `src/handlers.rs` (`/parse/song`, `/key`), `crates/am-mp4`, `crates/am-wasm`, `crates/temari` |
+| Song playback and FairPlay decryption | `decrypt/` (playlists, Worker pool, key loading), `player/player.js` (engines and queue), `wrapper.js` (master parsing) | `src/handlers.rs` (`/parse/song`, `/key`), `crates/am-mp4`, `crates/am-wasm` |
 | AAC-LC songs without a master (Widevine) | `wrapper.js` (`songMaster`), `media/` | `src/handlers.rs` (`/mv/webplayback`, `/mv/license`), `crates/am-media` (`widevine.rs`) |
 | ALAC end-tag repair and ALAC check | `alac-check.mjs`, `views/alac-check-dialog.mjs`, `flac/` | `crates/am-alac`, `crates/am-flac-wasm` (`analysis.rs`) |
 | Album region check | `views/region-check-dialog.mjs` (opened from `views/album.mjs`) | only `/amp/v1/catalog` (`src/amp.rs`, `serverless/core.mjs`) |
@@ -138,13 +138,12 @@ web/                   Browser app: embedded into the binary, served at /assets/
                        library-ui.mjs, download-dialog.mjs, alac-check-dialog.mjs, region-check-dialog.mjs,
                        links.mjs (Apple Music / editorial links → local pages); the home page is home.mjs, search-results.mjs, categories.mjs
 crates/
-  am-mp4/              ISOBMFF parsing, box patching, sample decryption; embeds the prefetch-key template
+  am-mp4/              ISOBMFF parsing, box patching, FairPlay white-box key extraction and AES-128-CBC sample decryption; embeds the prefetch key
   am-alac/             Conservative ALAC end-tag repair
   am-wasm/             Browser C ABI of am-mp4 (-> web/decrypt/hook.wasm)
   am-flac-wasm/        ALAC decoder and FLAC frame writer; PCM analysis for the ALAC check (-> web/flac/flac.wasm)
   am-media/            Browser media core: PlayReady, Widevine, CENC/CBCS, caption repair, MP4 muxing and defrag
   am-media-wasm/       Browser C ABI of am-media (-> web/media/media.wasm)
-  temari/              Vendored Temari FairPlay decryption
   joc-core/            FFmpeg-free E-AC-3 decoder, protected EMDF, JOC object reconstruction, Speaker 2.0, Dolby Rosella and Apple Spatial headphone rendering
   joc-wasm/            Browser C ABI of joc-core (-> web/joc/joc.wasm)
 serverless/            Serverless backend: core.mjs (counterpart of amp.rs and handlers.rs), cloudflare.mjs (Worker entry)

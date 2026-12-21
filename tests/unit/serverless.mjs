@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import vercel from '../../api/handler.mjs';
 import worker from '../../serverless/cloudflare.mjs';
 import {
-  cooldownStrike, extractScriptPath, extractToken, handle, isAppleHttps, isPagePath, refreshDelay, resetTokenCache, SECURITY_HEADERS, validCatalogPath,
+  cooldownStrike, extractScriptPath, extractToken, handle, isAppleHttps, isPagePath, normalizeKeyData, refreshDelay, resetTokenCache, SECURITY_HEADERS, validCatalogPath,
   validLicenseUrl, validRecommendationId, validStationId, VERSION, withSecurityHeaders, wrapperConfig,
 } from '../../serverless/core.mjs';
 
@@ -341,15 +341,22 @@ test('with AM_HOOK_WRAPPER_URL the wrapper-lite endpoints are relayed', async ()
 
   const env = { AM_HOOK_WRAPPER_URL: 'https://w.test', AM_HOOK_WRAPPER_AUTH: 'Basic dXNlcjpwYXNz' };
   const master = 'https://play.itunes.apple.com/master.m3u8';
+  let statusCaps = null;
+  let rejectAesFormat = false;
   const calls = stub((url) => {
     const u = new URL(url);
     if (u.href === master) return reply('#EXTM3U\n');
     if (u.host !== 'w.test') return null;
     const id = u.searchParams.get('adamId');
     switch (u.pathname) {
-      case '/status': return reply({ code: 0, msg: 'SUCCESS', data: { regions: ['jp', 'us'] } });
+      case '/status': return reply({ code: 0, msg: 'SUCCESS', data: { regions: ['jp', 'us'], ...(statusCaps ? { capabilities: statusCaps } : {}) } });
       case '/m3u8': return reply({ code: 0, data: { m3u8: 'https://aod.itunes.apple.com/P1.m3u8' } });
-      case '/key': return id === '9' ? reply({ code: 5, msg: 'no key' }) : reply({ code: 0, data: { ctx: 'Y3R4', rcx: '0x1' } });
+      case '/key': {
+        if (rejectAesFormat && u.searchParams.get('format') === 'aes128cbc') return reply({ code: 400, msg: 'format disabled' }, { status: 400 });
+        if (id === '9') return reply({ code: 5, msg: 'no key' });
+        if (id === '10') return reply({ code: 0, data: { ctx: 'invalid', state: 'invalid' } });
+        return reply({ code: 0, data: { arch: 'aes128cbc', key: 'Mrit4XaeJrH/uJhjUnk/xg==', iv: 'Af2ae1X7cCHsKnQh44oh9w==' } });
+      }
       case '/lyrics': return id === '1' ? reply({ code: 404, msg: 'no lyrics' }) : reply({ code: 0, data: { lyrics: '<tt>lyrics</tt>' } });
       case '/webplayback': return reply({ code: 0, data: { m3u8: master } });
       case '/license': return reply({ code: 0, data: { license: 'bGljZW5zZQ==' } });
@@ -367,11 +374,31 @@ test('with AM_HOOK_WRAPPER_URL the wrapper-lite endpoints are relayed', async ()
 
   const uri = 'skd://itunes.apple.com/P000000001/s1/e1';
   const key = await get(`/key?adamId=2&uri=${encodeURIComponent(uri)}`, env);
-  assert.deepEqual(await key.json(), { ctx: 'Y3R4', rcx: '0x1' });
+  assert.deepEqual(await key.json(), { arch: 'aes128cbc', key: 'Mrit4XaeJrH/uJhjUnk/xg', iv: 'Af2ae1X7cCHsKnQh44oh9w' });
   assert.equal(new URL(calls.at(-1).url).searchParams.get('uri'), uri);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get('format'), null);
   assert.equal((await get(`/key?adamId=9&uri=${encodeURIComponent(uri)}`, env)).status, 502);
+  assert.equal((await get(`/key?adamId=10&uri=${encodeURIComponent(uri)}`, env)).status, 502);
   assert.equal((await get('/key?adamId=2&uri=skd%3A%2F%2Fitunes.apple.com%2FP000000000%2Fs1%2Fe1', env)).status, 400);
   assert.equal((await get('/key?adamId=x&uri=skd://a', env)).status, 400);
+
+  // /status 通告支持 aes128cbc 后主动请求 format=aes128cbc，遇 400 自动回退
+  statusCaps = { key: true, keyFormats: ['aes128cbc', 'x86'] };
+  await get('/status', env);
+  assert.equal((await get(`/key?adamId=2&uri=${encodeURIComponent(uri)}`, env)).status, 200);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get('format'), 'aes128cbc');
+  rejectAesFormat = true;
+  const before = calls.length;
+  assert.equal((await get(`/key?adamId=2&uri=${encodeURIComponent(uri)}`, env)).status, 200);
+  assert.deepEqual(calls.slice(before).map((c) => new URL(c.url).searchParams.get('format')), ['aes128cbc', null]);
+  rejectAesFormat = false;
+  statusCaps = null;
+
+  // normalizeKeyData：支持紧凑、附加字段与损坏拒绝
+  assert.deepEqual(normalizeKeyData({ aesKey: 'Mrit4XaeJrH/uJhjUnk/xg==', aesIv: 'Af2ae1X7cCHsKnQh44oh9w==' }), {
+    arch: 'aes128cbc', key: 'Mrit4XaeJrH/uJhjUnk/xg', iv: 'Af2ae1X7cCHsKnQh44oh9w',
+  });
+  assert.throws(() => normalizeKeyData({ ctx: 'invalid', state: 'invalid' }));
 
   const lyrics = await get('/lyrics/2?language=zh-Hans-CN', env);
   assert.equal(await lyrics.text(), '<tt>lyrics</tt>');

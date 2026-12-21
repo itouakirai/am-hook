@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,6 +77,8 @@ pub struct Wrapper {
     stats: QueueStats,
     /// 见 [`ABANDONED_HOLD`]；测试中改短
     abandoned_hold: Duration,
+    /// 上游 `/status` 是否通告支持 `aes128cbc` 密钥格式（支持时 `/key` 主动请求 `format=aes128cbc`）
+    prefers_aes128cbc: AtomicBool,
 }
 
 impl Wrapper {
@@ -107,7 +109,17 @@ impl Wrapper {
             rate: (config.wrapper_rate > 0).then(|| RateLimit::new(config.wrapper_rate as usize)),
             stats: QueueStats::default(),
             abandoned_hold: ABANDONED_HOLD,
+            prefers_aes128cbc: AtomicBool::new(false),
         }
+    }
+
+    /// 根据上游 `/status` 响应记录是否支持紧凑 `aes128cbc` 密钥输出
+    pub fn update_capabilities(&self, status_json: &serde_json::Value) {
+        let aes = status_json
+            .pointer("/data/capabilities/keyFormats")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|list| list.iter().any(|v| v.as_str() == Some("aes128cbc")));
+        self.prefers_aes128cbc.store(aes, Ordering::Relaxed);
     }
 
     /// 当前排队情况；`delayed` 与 `longest_wait` 只统计上次调用以来的请求
@@ -177,10 +189,17 @@ impl Wrapper {
         result
     }
 
-    /// 从 `/key` 接口获取原始模板 JSON（响应中的 `data` 字段），供浏览器端解密使用
+    /// 从 `/key` 接口获取轨道密钥并统一转为紧凑 AES-128-CBC JSON（`{"arch":"aes128cbc","key":"…","iv":"…"}`）。
+    /// 上游在 `/status` 通告支持 `aes128cbc` 时直接请求 `format=aes128cbc`；若上游返回 400（格式开关被关闭）则自动回退不带 `format` 重试一次。
     pub async fn fetch_key_json(&self, adam_id: &str, uri: &str) -> Result<String, String> {
-        let request = self.get("/key").query(&[("adamId", adam_id), ("uri", uri)]).timeout(Duration::from_secs(15));
-        let reply = self.send(request).await.map_err(|e| format!("Request to wrapper-lite failed: {e}"))?;
+        let ask_aes = self.prefers_aes128cbc.load(Ordering::Relaxed);
+        let reply = self.request_key(adam_id, uri, ask_aes).await?;
+        let reply = if ask_aes && is_format_rejected(&reply) {
+            self.prefers_aes128cbc.store(false, Ordering::Relaxed);
+            self.request_key(adam_id, uri, false).await?
+        } else {
+            reply
+        };
         if !reply.status.is_success() {
             return Err(format!("wrapper-lite returned HTTP {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
         }
@@ -190,7 +209,19 @@ impl Wrapper {
             return Err(format!("wrapper-lite returned error code {}: {}", v.code, v.msg.as_deref().unwrap_or("unknown error")));
         }
         let data = v.data.ok_or("wrapper-lite response missing 'data' field")?;
-        Ok(data.get().to_string())
+        let key = am_mp4::key_from_json(data.get())
+            .map_err(|e| format!("Failed to extract AES-128-CBC key from wrapper-lite /key: {e}"))?;
+        Ok(key.to_compact_json())
+    }
+
+    async fn request_key(&self, adam_id: &str, uri: &str, ask_aes: bool) -> Result<Reply, String> {
+        let mut request = self.get("/key").query(&[("adamId", adam_id), ("uri", uri)]);
+        if ask_aes {
+            request = request.query(&[("format", "aes128cbc")]);
+        }
+        self.send(request.timeout(Duration::from_secs(15)))
+            .await
+            .map_err(|e| format!("Request to wrapper-lite failed: {e}"))
     }
 
     /// 从 `/lyrics` 接口获取歌曲的 TTML 歌词（响应中的 `data.lyrics`）。
@@ -229,6 +260,13 @@ impl Wrapper {
             None => Ok(Lyrics::NotFound),
         }
     }
+}
+
+fn is_format_rejected(reply: &Reply) -> bool {
+    if reply.status == StatusCode::BAD_REQUEST {
+        return true;
+    }
+    reply.status.is_success() && reply.json::<KeyResponse>().is_ok_and(|v| v.code == 400)
 }
 
 async fn read_reply(request: RequestBuilder) -> Result<Reply, reqwest::Error> {
@@ -591,5 +629,62 @@ mod tests {
         wrapper.send(wrapper.get("/status")).await.unwrap();
         assert!(start.elapsed() < hold / 2, "connect failure released the permit at once");
         assert_eq!(wrapper.queue_snapshot().held, 0);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_key_negotiates_aes_and_falls_back_on_400() {
+        use axum::extract::Query;
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let reject_format = Arc::new(AtomicBool::new(false));
+        let (s, r) = (seen.clone(), reject_format.clone());
+        let app = axum::Router::new().route(
+            "/key",
+            axum::routing::get(move |Query(q): Query<HashMap<String, String>>| {
+                let (seen, reject) = (s.clone(), r.clone());
+                async move {
+                    let fmt = q.get("format").cloned();
+                    seen.lock().unwrap().push(fmt.clone());
+                    if fmt.is_some() && reject.load(Ordering::SeqCst) {
+                        return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "code": 400, "msg": "format disabled" })));
+                    }
+                    if q.get("adamId").map(String::as_str) == Some("bad") {
+                        return (StatusCode::OK, axum::Json(serde_json::json!({ "code": 0, "data": { "ctx": "invalid", "state": "invalid" } })));
+                    }
+                    (
+                        StatusCode::OK,
+                        axum::Json(serde_json::json!({
+                            "code": 0,
+                            "data": { "arch": "aes128cbc", "key": "Mrit4XaeJrH/uJhjUnk/xg==", "iv": "Af2ae1X7cCHsKnQh44oh9w==" }
+                        })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let wrapper = Wrapper::new(&config(url, 0, 0, None));
+        // 未探测 /status 时不带 format
+        let out = wrapper.fetch_key_json("1", "skd://x").await.unwrap();
+        assert_eq!(out, r#"{"arch":"aes128cbc","key":"Mrit4XaeJrH/uJhjUnk/xg","iv":"Af2ae1X7cCHsKnQh44oh9w"}"#);
+        assert_eq!(*seen.lock().unwrap(), vec![None]);
+
+        // /status 通告 aes128cbc 后主动带 format=aes128cbc
+        wrapper.update_capabilities(&serde_json::json!({ "code": 0, "data": { "capabilities": { "keyFormats": ["aes128cbc", "x86"] } } }));
+        let _ = wrapper.fetch_key_json("1", "skd://x").await.unwrap();
+        assert_eq!(seen.lock().unwrap().last().cloned().flatten().as_deref(), Some("aes128cbc"));
+
+        // 若上游随后关闭 aes128cbc 返回 400，则自动不带 format 重试一次并清除能力缓存
+        reject_format.store(true, Ordering::SeqCst);
+        seen.lock().unwrap().clear();
+        let _ = wrapper.fetch_key_json("1", "skd://x").await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![Some("aes128cbc".into()), None]);
+
+        // 损坏的模板必须 fail-closed 报错
+        assert!(wrapper.fetch_key_json("bad", "skd://x").await.is_err());
     }
 }

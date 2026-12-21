@@ -14,7 +14,7 @@ cargo build --release
 
 | 产物（`web/` 下） | 源码 | 重新生成 |
 |---|---|---|
-| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm` 与 `joc.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；temari、AES 与 joc-core 是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
+| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm` 与 `joc.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；AES 与 joc-core 是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <typescript 包路径>` |
 | `lyrics/amll-core.mjs`、`lyrics/amll.css` | `@applemusic-like-lyrics/core`，见 [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules 路径>` |
 | `joc/rosella/*.personalized_headphone` | Studio2F 默认调校 + 转为 Rosella 格式的 20 套 SADIE II 受试者 | 直接提交，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
@@ -43,7 +43,7 @@ serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）�
 
 `tests/run.mjs` 把 Playwright 包路径传给每个浏览器测试：`$PLAYWRIGHT`，否则存在时用 `target/pw/node_modules/playwright-core`，再否则用 `node_modules` 里的 `playwright`。在线测试的服务地址取自 `AM_HOOK_URL`（默认 `http://127.0.0.1:8888`）。过滤条件保留文件名包含它的测试，例如 `node tests/run.mjs ui library`。每个脚本也可以直接运行：`node tests/ui/library_ui.cjs <playwright>`。
 
-Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license 解密、CENC/CBCS（含长度不变的原地解密）、字幕修复、defrag）、URL 解析、m3u8 解析、MP4 box 修补（含 wasm 原地解密路径与并行路径结果一致）、资源表、缓存去重和 MV 接口。`crates/joc-core` 用真实全景声元数据制作的样本逐位比对 am-hook-joc 的参考摘要（Speaker 2.0、双耳、reset、每组 HRTF）。离线集成测试还检查 Apple CDN 地址不会被代理。
+Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license 解密、CENC/CBCS（含长度不变的原地解密）、字幕修复、defrag）、FairPlay 白盒密钥提取与 AES-128-CBC 样本解密、URL 解析、m3u8 解析、MP4 box 修补、资源表、缓存去重和 MV 接口。`crates/joc-core` 用真实全景声元数据制作的样本逐位比对 am-hook-joc 的参考摘要（Speaker 2.0、双耳、reset、每组 HRTF）。离线集成测试还检查 Apple CDN 地址不会被代理。
 
 <details>
 <summary><b>tests/unit：离线，仅需 Node</b></summary>

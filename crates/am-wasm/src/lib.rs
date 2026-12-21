@@ -6,7 +6,7 @@
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
 
-use am_mp4::{decrypt_fragment_in_place, prefetch_template, patch_init_in_place, template_from_json, Template};
+use am_mp4::{decrypt_fragment_in_place, key_from_json, patch_init_in_place, prefetch_key, FairPlayKey};
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -41,24 +41,24 @@ pub unsafe extern "C" fn hook_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// 内嵌的预取 key 模板（每条轨道开头的 fragment 使用），无需释放。
+/// 内嵌的预取密钥（每条轨道开头的 fragment 使用），无需释放。
 #[no_mangle]
-pub extern "C" fn hook_prefetch_template() -> *const Template {
-    prefetch_template()
+pub extern "C" fn hook_prefetch_key() -> *const FairPlayKey {
+    prefetch_key()
 }
 
-/// 解析 wrapper-lite `/key` 返回的 `data` JSON，返回模板句柄，需用 `hook_template_free` 释放。
+/// 解析 `/key` 返回的 `data` JSON（紧凑 `aes128cbc` 或 x86_64 白盒模板），返回密钥句柄，需用 `hook_key_free` 释放。
 ///
 /// # Safety
 /// `ptr` 必须指向 `len` 字节的可读内存。
 #[no_mangle]
-pub unsafe extern "C" fn hook_template_load(ptr: *const u8, len: usize) -> *mut Template {
+pub unsafe extern "C" fn hook_key_load(ptr: *const u8, len: usize) -> *mut FairPlayKey {
     let bytes = std::slice::from_raw_parts(ptr, len);
     let parsed = std::str::from_utf8(bytes)
-        .map_err(|e| format!("template JSON is not UTF-8: {e}"))
-        .and_then(template_from_json);
+        .map_err(|e| format!("key JSON is not UTF-8: {e}"))
+        .and_then(key_from_json);
     match parsed {
-        Ok(t) => Box::into_raw(Box::new(t)),
+        Ok(k) => Box::into_raw(Box::new(k)),
         Err(e) => {
             set_error(e);
             std::ptr::null_mut()
@@ -67,11 +67,11 @@ pub unsafe extern "C" fn hook_template_load(ptr: *const u8, len: usize) -> *mut 
 }
 
 /// # Safety
-/// `tmpl` 必须来自 `hook_template_load` 且未被释放过。
+/// `key` 必须来自 `hook_key_load` 且未被释放过。
 #[no_mangle]
-pub unsafe extern "C" fn hook_template_free(tmpl: *mut Template) {
-    if !tmpl.is_null() {
-        drop(Box::from_raw(tmpl));
+pub unsafe extern "C" fn hook_key_free(key: *mut FairPlayKey) {
+    if !key.is_null() {
+        drop(Box::from_raw(key));
     }
 }
 
@@ -87,14 +87,14 @@ pub unsafe extern "C" fn hook_patch_init(ptr: *mut u8, len: usize) {
 /// 原地解密一个 fragment (moof + mdat)，成功返回 1，失败返回 0。
 ///
 /// # Safety
-/// `tmpl` 为有效模板句柄，`ptr` 必须指向 `len` 字节的可写内存。
+/// `key` 为有效密钥句柄，`ptr` 必须指向 `len` 字节的可写内存。
 #[no_mangle]
-pub unsafe extern "C" fn hook_decrypt_fragment(tmpl: *const Template, ptr: *mut u8, len: usize) -> u32 {
-    if tmpl.is_null() {
-        set_error("null template".into());
+pub unsafe extern "C" fn hook_decrypt_fragment(key: *const FairPlayKey, ptr: *mut u8, len: usize) -> u32 {
+    if key.is_null() {
+        set_error("null key".into());
         return 0;
     }
-    match decrypt_fragment_in_place(std::slice::from_raw_parts_mut(ptr, len), &*tmpl) {
+    match decrypt_fragment_in_place(std::slice::from_raw_parts_mut(ptr, len), &*key) {
         Ok(()) => 1,
         Err(e) => {
             set_error(e);
