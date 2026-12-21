@@ -4,6 +4,7 @@
  *   decrypt     用 hook.wasm 原地处理一段数据并以 transfer 方式交回：
  *               kind=init 改写 init segment；kind=frag 用预取密钥（key=prefetch）或轨道密钥（AES-128-CBC / x86 白盒转 AES）解密 fragment，
  *               带 cenc（{ key, init }：内容密钥与原始 init）时按 CENC/CBCS 解密
+ *   key-bytes   经 hook.wasm 提取 FairPlay 密钥句柄对应的 16 字节 key 与 16 字节 iv
  *   file-open   在 OPFS 中创建下载文件并取得同步访问句柄（createSyncAccessHandle 只能在 Worker 中使用）
  *   file-write  把解密后的数据写到文件的指定偏移
  *   file-close  刷盘并释放句柄
@@ -129,6 +130,24 @@ async function decrypt({ kind, key, template, cenc, init, buf }) {
   return buf;
 }
 
+async function keyBytes({ key, template }) {
+  const w = await loadWasm();
+  try {
+    const handle = keyHandle(w, key, template);
+    const out = new Uint8Array(32);
+    inWasm(w, out, (ptr) => {
+      if (!w.hook_key_bytes(handle, ptr)) throw new Error(msg('template', lastError(w)));
+    });
+    return { key: out.slice(0, 16), iv: out.slice(16, 32) };
+  } catch (err) {
+    if (err instanceof WebAssembly.RuntimeError) {
+      wasmPromise = null;
+      keys.clear();
+    }
+    throw err;
+  }
+}
+
 async function fileOpen({ dir, name }) {
   const root = await navigator.storage.getDirectory();
   const folder = await root.getDirectoryHandle(dir, { create: true });
@@ -151,7 +170,7 @@ async function fileClose() {
   await f.close();
 }
 
-const ops = { decrypt, 'file-open': fileOpen, 'file-write': fileWrite, 'file-close': fileClose };
+const ops = { decrypt, 'key-bytes': keyBytes, 'file-open': fileOpen, 'file-write': fileWrite, 'file-close': fileClose };
 
 self.onmessage = async (e) => {
   const { id, op } = e.data;

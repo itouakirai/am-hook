@@ -169,8 +169,13 @@ function synthX86Template(key, iv) {
 test('hook.wasm prefetch key decrypts golden Temari vector byte-for-byte', () => {
   const sample = Buffer.from('031425364758697a8b9cadbecfe0f102132435465768798a9bacbdcedff00112233445566778899aabbccddeef001122334455', 'hex');
   const expected = Buffer.from('32e86069db9721d692d525aadf37a730d36736580cad8f4e3e93e4becf8e3c0daf8b0f90b3351d64e06ccd33a5b8e914334455', 'hex');
+  const prefetch = w.hook_prefetch_key();
+  const keyOut = inWasm(Buffer.alloc(32), (ptr) => w.hook_key_bytes(prefetch, ptr));
+  assert.equal(keyOut.result, 1);
+  assert.equal(keyOut.out.subarray(0, 16).toString('hex'), '32b8ade1769e26b1ffb8986352793fc6');
+  assert.equal(keyOut.out.subarray(16, 32).toString('hex'), '01fd9a7b55fb7021ec2a7421e38a21f7');
   const { frag, sampleOffset } = makeFragment(sample);
-  const { result, out } = inWasm(frag, (ptr, len) => w.hook_decrypt_fragment(w.hook_prefetch_key(), ptr, len));
+  const { result, out } = inWasm(frag, (ptr, len) => w.hook_decrypt_fragment(prefetch, ptr, len));
   assert.equal(result, 1);
   assert.deepEqual(out.subarray(sampleOffset, sampleOffset + sample.length), expected);
   assert.equal(out.includes(Buffer.from('senc')), false);
@@ -197,6 +202,9 @@ test('hook.wasm loads compact aes128cbc, additive aesKey/aesIv, and x86 white-bo
     const { result: handle } = inWasm(Buffer.from(json), (ptr, len) => w.hook_key_load(ptr, len));
     assert.ok(handle !== 0, `expected valid handle, got error: ${lastError()}`);
     try {
+      const keyOut = inWasm(Buffer.alloc(32), (ptr) => w.hook_key_bytes(handle, ptr));
+      assert.equal(keyOut.result, 1, lastError());
+      assert.deepEqual(keyOut.out, Buffer.concat([key, iv]));
       const { frag, sampleOffset } = makeFragment(sample);
       const { result: ok, out } = inWasm(frag, (ptr, len) => w.hook_decrypt_fragment(handle, ptr, len));
       assert.equal(ok, 1, lastError());
@@ -218,4 +226,9 @@ test('hook.wasm fails closed on corrupted templates', () => {
     assert.equal(handle, 0);
     assert.ok(lastError().length > 0);
   }
+  const nullKey = inWasm(Buffer.alloc(32), (ptr) => w.hook_key_bytes(0, ptr));
+  assert.equal(nullKey.result, 0);
+  assert.ok(lastError().length > 0);
+  assert.equal(w.hook_key_bytes(w.hook_prefetch_key(), 0), 0);
+  assert.ok(lastError().length > 0);
 });

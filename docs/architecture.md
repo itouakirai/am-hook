@@ -130,12 +130,12 @@ web/                   Browser app: embedded into the binary, served at /assets/
   mv/                  MV playlists and track choice (hls.mjs), playback and download (engine.mjs), CEA-608 and WebVTT captions (webvtt.mjs),
                        station HLS (radio.mjs), styles
   download/            Batch downloads: manager (downloads.mjs), download center (center.mjs), iTunes tags, ZIP, file names,
-                       motion artwork (motion.mjs)
+                       motion artwork (motion.mjs), CLI download commands (cli-command.mjs)
   lyrics/              Lyrics view: panel.mjs (wiring to the player), TTML parsing, LRC export, the AMLL bundle,
                        artwork backdrop, beat pulse, font library and catalog
   views/               Page views: <name>.html + <name>.mjs (+ <name>.css), mounted by app.mjs; shared parts: actions.mjs
                        (cover buttons, More menus), artwork-menu.mjs (save cover / motion artwork), detail-header.mjs,
-                       library-ui.mjs, download-dialog.mjs, alac-check-dialog.mjs, region-check-dialog.mjs,
+                       library-ui.mjs, download-dialog.mjs, cli-command-dialog.mjs, alac-check-dialog.mjs, region-check-dialog.mjs,
                        links.mjs (Apple Music / editorial links → local pages); the home page is home.mjs, search-results.mjs, categories.mjs
 crates/
   am-mp4/              ISOBMFF parsing, box patching, FairPlay white-box key extraction and AES-128-CBC sample decryption; embeds the prefetch key

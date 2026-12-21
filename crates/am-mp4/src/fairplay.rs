@@ -156,8 +156,8 @@ impl FairPlayKey {
     /// 末尾不足 16 字节的尾部保持明文不变。
     pub fn decrypt_sample_in_place(&self, sample: &mut [u8]) {
         let mut prev = self.iv;
-        for block in sample.chunks_exact_mut(16) {
-            let saved: [u8; 16] = block.try_into().unwrap();
+        for block in sample.as_chunks_mut::<16>().0 {
+            let saved = *block;
             self.cipher.decrypt_block(GenericArray::from_mut_slice(block));
             for (b, p) in block.iter_mut().zip(prev.iter()) {
                 *b ^= p;
@@ -201,7 +201,7 @@ fn is_gf2_linear(tbl: &[u8; 256]) -> bool {
         return false;
     }
     for i in 1..256usize {
-        let lb = i & i.wrapping_neg();
+        let lb = 1usize << i.trailing_zeros();
         if tbl[i] != (tbl[i ^ lb] ^ tbl[lb]) {
             return false;
         }

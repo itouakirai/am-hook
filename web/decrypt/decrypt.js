@@ -106,9 +106,9 @@
       this.queue = [];
     }
 
-    run(args) {
+    run(args, op = 'decrypt', transfer = args.buf ? [args.buf] : []) {
       return new Promise((resolve, reject) => {
-        this.queue.push({ args, resolve, reject });
+        this.queue.push({ op, args, transfer, resolve, reject });
         this.dispatch();
       });
     }
@@ -122,7 +122,7 @@
         }
         if (!worker) return;
         const job = this.queue.shift();
-        worker.call('decrypt', job.args, [job.args.buf])
+        worker.call(job.op, job.args, job.transfer)
           .then(job.resolve, job.reject)
           .finally(() => { this.idle.push(worker); this.dispatch(); });
       }
@@ -300,6 +300,13 @@
     template() {
       if (!this.keyUri) return Promise.resolve(null);
       return this.cenc ? fetchContentKey(this.adamId, this.keyUri) : fetchTemplate(this.adamId, this.keyUri);
+    }
+
+    /** 提取轨道解密密钥：CENC 返回 { key: Uint8Array(16), iv: null }，FairPlay 经 hook.wasm 提取 { key: Uint8Array(16), iv: Uint8Array(16) } */
+    async keyBytes() {
+      if (!this.keyUri) return null;
+      if (this.cenc) return { key: await this.template(), iv: null };
+      return pool.run({ key: this.keyUri, template: await this.template() }, 'key-bytes', []);
     }
 
     /** Range 请求一个分段的原始字节，网络错误最多重试 3 次 */
@@ -639,6 +646,7 @@
   global.AmDecrypt = {
     Track,
     openTrack: (url, signal) => Track.open(url, signal),
+    extractKey: (key, template) => pool.run({ key, template }, 'key-bytes', []),
     parseMediaPlaylist,
     download,
     collectGarbage,

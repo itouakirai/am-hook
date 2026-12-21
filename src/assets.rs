@@ -172,6 +172,8 @@ pub static ASSETS: &[Asset] = &[
     asset!("download/naming.mjs"),
     // 动态封面下载（选清晰度、取分片、改写为普通 MP4）
     asset!("download/motion.mjs"),
+    // 歌曲页「下载命令」对话框的纯函数命令生成器
+    asset!("download/cli-command.mjs"),
     // 歌词界面：TTML 解析与转 LRC、接入播放器的 panel.mjs、打包好的 AMLL（见 vendor/amll）、封面动态背景
     // （backdrop*.mjs，移植自 YouLyPlus）、节拍律动，以及歌词字体库（数据只存在浏览器的 IndexedDB）与中文网字计划的字体目录
     asset!("lyrics/panel.mjs"),
@@ -230,6 +232,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("views/dialog-shell.mjs"),
     asset!("views/library-ui.mjs"),
     asset!("views/download-dialog.mjs"),
+    asset!("views/cli-command-dialog.mjs"),
     asset!("views/alac-check-dialog.mjs"),
     asset!("views/region-check-dialog.mjs"),
 ];

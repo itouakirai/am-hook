@@ -128,11 +128,11 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
   ec3/                 EC-3 PCM 回退：解码 Worker（复用 joc.wasm 内置纯 Rust 无 FFmpeg E-AC-3 解码器）
   joc/                 全景声对象（JOC）：解码 Worker、joc.wasm、AudioWorklet 输出端、声场界面、rosella/（Studio2F 与 20 套 SADIE II PHRTF）、apple/（Apple 空间音频预设包）
   mv/                  MV 播放列表与选轨（hls.mjs）、播放与下载（engine.mjs）、CEA-608 与 WebVTT 字幕（webvtt.mjs）、电台 HLS（radio.mjs）、样式
-  download/            批量下载：管理器（downloads.mjs）、下载中心（center.mjs）、iTunes 标签、ZIP、文件名、动态封面（motion.mjs）
+  download/            批量下载：管理器（downloads.mjs）、下载中心（center.mjs）、iTunes 标签、ZIP、文件名、动态封面（motion.mjs）、命令行下载命令（cli-command.mjs）
   lyrics/              歌词界面：panel.mjs（接入播放器）、TTML 解析、LRC 导出、AMLL 打包、封面动态背景、节拍律动、字体库与字体目录
   views/               页面视图：<name>.html + <name>.mjs（+ <name>.css），由 app.mjs 挂载；共用部件：actions.mjs
                        （封面按钮、「更多」菜单）、artwork-menu.mjs（保存封面 / 动态封面）、detail-header.mjs、library-ui.mjs、
-                       download-dialog.mjs、alac-check-dialog.mjs、region-check-dialog.mjs、
+                       download-dialog.mjs、cli-command-dialog.mjs、alac-check-dialog.mjs、region-check-dialog.mjs、
                        links.mjs（Apple Music / 编辑链接 → 本站页面）；首页拆为 home.mjs、search-results.mjs、categories.mjs
 crates/
   am-mp4/              ISOBMFF 解析、box 修补、FairPlay 白盒密钥提取与 AES-128-CBC 样本解密；内嵌预取密钥

@@ -75,6 +75,24 @@ pub unsafe extern "C" fn hook_key_free(key: *mut FairPlayKey) {
     }
 }
 
+/// 导出 FairPlay 密钥句柄对应的 16 字节 AES-128 密钥与 16 字节 IV（共 32 字节写入 `out`），成功返回 1，失败返回 0。
+/// 支持 `hook_prefetch_key()` 与 `hook_key_load()` 返回的句柄。
+///
+/// # Safety
+/// `key` 为有效密钥句柄，`out` 必须指向至少 32 字节的可写内存。
+#[no_mangle]
+pub unsafe extern "C" fn hook_key_bytes(key: *const FairPlayKey, out: *mut u8) -> u32 {
+    if key.is_null() || out.is_null() {
+        set_error("null key or output buffer".into());
+        return 0;
+    }
+    let key = &*key;
+    let dst = std::slice::from_raw_parts_mut(out, 32);
+    dst[..16].copy_from_slice(key.key());
+    dst[16..].copy_from_slice(key.iv());
+    1
+}
+
 /// 原地改写 init segment（enca → 原始编码，sinf / pssh → free）。
 ///
 /// # Safety

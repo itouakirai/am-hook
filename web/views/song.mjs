@@ -2,7 +2,7 @@
 // 布局照官网歌曲页（song-header-page 与 credits_detail）：头部、制作人员，最后是音乐视频与艺人的更多作品；
 // 头部之下是本站的音质列表：wrapper-lite 给出的 master m3u8 中的全部音频变体，按格式分组，可在线播放、下载解密文件；
 // 同时取网页版（amp-api extendedAssetUrls.enhancedHls）的 master 比较：两者可能是不同的打包，音质也可能不同
-import { createActions, setPlayButton, openMenu, copyText, targetOf, pagePath, artistLinks, albumPathOf, openAlacCheck, ICON as ACTION_ICON } from './actions.mjs';
+import { createActions, setPlayButton, openMenu, copyText, targetOf, pagePath, artistLinks, albumPathOf, openAlacCheck, openCliCommand, ICON as ACTION_ICON } from './actions.mjs';
 import { compareAlac, pickAlac } from '../alac-check.mjs';
 import { createDetailHeader } from './detail-header.mjs';
 import { downloads } from '../download/downloads.mjs';
@@ -193,6 +193,7 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
   function variantMenu(v) {
     return [
       { icon: ACTION_ICON.download, label: t('menu.download'), hint: t('menu.downloadHint'), onSelect: () => startDownload(v) },
+      { icon: ACTION_ICON.terminal, label: t('song.cliCmd'), onSelect: () => openCliCommand({ adamId, song, variant: v, toast }).catch((err) => toast(err.message)) },
       { icon: ACTION_ICON.link, label: t('song.copyM3u8'), title: v.m3u8Url, onSelect: () => copyText(v.m3u8Url, () => toast(t('action.copied'))) },
     ];
   }
