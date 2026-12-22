@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## v0.8.0 (2026-12-22)
+
+### New
+- ✨ **Spatialize Stereo** (ported from PR #18, thanks @Yakov5776): ALAC and stereo AAC can now be heard through Apple's headphone spatial audio. Scotty upmixes stereo to 5.1, which then goes through the same Apple headphone renderer as Dolby Atmos and shares its `General / Movie` preset. Off by default; turn it on under Settings → Spatial audio or in the quality panel
+  - Rendered ahead of time in a Worker (about 22–36x real time measured in Node) and handed to MSE as 48 kHz FLAC while it renders, so gapless playback, seeking, AutoMix / crossfades and system media controls keep working
+  - Because it is rendered ahead, there is no head tracking or spatial scene; output is always 48 kHz, so lossless versions up to 48 kHz are preferred while it is on; HE-AAC and the binaural / downmix versions of Atmos mixes are left alone, and downloads are not affected
+- ✨ Redesigned the album **region check** dialog: it leads with a summary, a status bar that doubles as progress, and a legend that filters the list; every region is listed once with account regions first; switching between main and all regions only looks up regions without a result, and a stopped or rate-limited check continues where it left off; results get more room on phones
+
+### Changed
+- 🔧 The browser wasm can be rebuilt byte for byte on Windows and Linux and no longer contains local paths of the build machine: new `node scripts/build-wasm.mjs` (pinned Rust and binaryen; `--check` compares without writing), and CI rebuilds and compares on Linux, Windows and macOS
+- ⚡ ALAC-to-FLAC transcoding uses the new shared encoder `crates/am-flac`: still lossless, with smaller output (about 14% on the test sample)
+
 ## v0.7.9 (2026-12-21)
 
 ### New
