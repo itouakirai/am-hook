@@ -20,25 +20,25 @@ const HENDRIX = '344789894';
 // 已从所有地区下架
 const GONE = '1616997043';
 
-/** 打开后不自动开始：all 为 true 时勾选「所有地区」，按「开始检测」并等查完 */
+/** 打开后不自动开始：all 为 true 时切到「所有地区」，按「开始检测」并等查完 */
 async function run(page, { all = false } = {}) {
   const dialog = page.locator('dialog.rc-dialog[open]');
   await dialog.waitFor();
-  if (all) await dialog.locator('.ac-option input').check();
+  if (all) await dialog.locator('.rc-seg-item').last().click();
   await dialog.locator('.dl-dialog-start').click();
   await page.locator('dialog.rc-dialog[data-state="done"]').waitFor({ timeout: 300000 });
   return dialog;
 }
 
-/** 各分组：section → [{ label, ccs }]（地区代码取自标签的 title） */
+/** 各分组：section → [{ label, missing, ccs, hrefs }]（账号地区另列在 .rc-account，不在其中） */
 async function sections(dialog) {
   return dialog.evaluate((d) => Object.fromEntries([...d.querySelectorAll('.rc-section')].map((s) => [
     [...s.classList].find((c) => c.startsWith('is-')).slice(3),
     [...s.querySelectorAll('.rc-group')].map((g) => ({
-      label: (g.querySelector('.rc-group-label') || { textContent: '' }).textContent,
+      label: (g.querySelector('.rc-note') || { textContent: '' }).textContent,
       missing: (g.querySelector('.rc-missing summary') || { textContent: '' }).textContent,
-      ccs: [...g.querySelectorAll('.rc-chip')].map((c) => c.title.slice(0, 2).toLowerCase()),
-      hrefs: [...g.querySelectorAll('.rc-chip')].map((c) => c.getAttribute('href')),
+      ccs: [...g.querySelectorAll('.rc-cell')].map((c) => c.dataset.cc),
+      hrefs: [...g.querySelectorAll('.rc-cell')].map((c) => c.getAttribute('href')),
     })),
   ])));
 }
@@ -70,11 +70,11 @@ async function sections(dialog) {
     await dialog.waitFor();
     // 打开时不请求；默认只查主要地区（cn、页面的 us、收藏的 jp 等），勾选「所有地区」后才查全部
     assert.equal(await dialog.getAttribute('data-state'), 'idle');
-    assert.ok(await dialog.locator('.rc-body').isHidden());
-    assert.match(await dialog.locator('.dl-dialog-count').textContent(), /^Will check \d+ regions: .*China.*United States.*Japan/);
-    assert.equal(await dialog.locator('.ac-option input').isChecked(), false);
-    await dialog.locator('.ac-option input').check();
-    assert.match(await dialog.locator('.dl-dialog-count').textContent(), /^Will check all \d{3} regions/);
+    assert.ok(await dialog.locator('.rc-overview').isHidden());
+    assert.match(await dialog.locator('.rc-scope').textContent(), /^Will check: .*China.*United States.*Japan/);
+    assert.equal(await dialog.locator('input[value="main"]').isChecked(), true);
+    await dialog.locator('.rc-seg-item').last().click();
+    assert.match(await dialog.locator('.rc-scope').textContent(), /^Will check all \d{3} regions/);
     assert.equal(amp, 0, 'nothing requested before Start');
     dialog = await run(page, { all: true });
     let s = await sections(dialog);
@@ -85,22 +85,24 @@ async function sections(dialog) {
     const six = s.partial.find((g) => g.ccs.includes('by'));
     assert.ok(six && /6\/12/.test(six.label) && six.ccs.length >= 5, `6/12 group: ${JSON.stringify(six)}`);
     assert.match(six.missing, /Missing tracks \d/);
-    const cn = s.partial.find((g) => g.ccs.includes('cn'));
-    assert.ok(cn && /3\/12/.test(cn.label), 'cn has 3 of 12 tracks');
     assert.ok(['al', 'pk', 'st'].every((cc) => s.none[0].ccs.includes(cc)), 'not available in al / pk / st');
     assert.ok(!s.error, 'no failed lookups');
     // 「完整可用」很多且另有例外时默认折叠
     assert.equal(await dialog.locator('.rc-section.is-full').evaluate((d) => d.open), false);
-    assert.match(await dialog.locator('.dl-dialog-count').textContent(), /full \d+ · partial \d+ · none \d+/);
-    assert.match(await dialog.locator('.ac-head-meta').textContent(), /UPC 3616849943247 · Album ID 1638299783 · Checked/);
-    assert.match(await dialog.locator('.rc-key').textContent(), /China3\/12/, 'wrapper-lite cn region shows 3/12');
-    assert.match(await dialog.locator('.rc-key .rc-chip.is-wrapper').getAttribute('href'), /\/cn\/album\//);
+    assert.match(await dialog.locator('.rc-summary').textContent(), /^Fully available in \d{3} of \d{3}$/);
+    assert.match(await dialog.locator('.rc-legend').textContent(), /Partial\d+Full\d+Not available\d+/);
+    assert.match(await dialog.locator('.rc-meta').textContent(), /UPC 3616849943247 · Album ID 1638299783 · Checked/);
+    // 账号地区逐行列在最前，不在下面的分组里重复
+    const account = dialog.locator('.rc-account [data-cc="cn"]');
+    assert.match(await account.textContent(), /China.*Partial 3\/12/, 'wrapper-lite cn region shows 3/12');
+    assert.match(await account.getAttribute('href'), /\/cn\/album\//);
+    assert.equal(await dialog.locator('[data-cc="cn"]').count(), 1);
     const requests = amp;
     assert.ok(requests >= 150, `one request per storefront (${requests})`);
     if (shots) await page.screenshot({ path: path.join(shots, 'region-check-desktop.png') });
 
-    // 点「部分可用」里的 cn：跳到 cn 的专辑页，提示本地区只有 3/12 首，点提示里的按钮直接显示刚才的结果
-    await dialog.locator('.rc-section.is-partial .rc-chip[title^="CN"]').click();
+    // 点账号地区里的 cn：跳到 cn 的专辑页，提示本地区只有 3/12 首，点提示里的按钮直接显示刚才的结果
+    await account.click();
     await page.waitForURL(/\/cn\/album\//);
     await page.waitForFunction(() => !document.getElementById('title').classList.contains('skeleton'), null, { timeout: 20000 });
     assert.equal(await page.locator('dialog.rc-dialog').count(), 0, 'dialog closed on navigation');
@@ -109,10 +111,10 @@ async function sections(dialog) {
     await page.locator('#alert .alert-action').click();
     dialog = page.locator('dialog.rc-dialog[data-state="done"]');
     await dialog.waitFor();
-    assert.equal(await dialog.locator('.ac-option input').isChecked(), true, 'the cached run checked all regions');
+    assert.equal(await dialog.locator('input[value="all"]').isChecked(), true, 'the cached run checked all regions');
     assert.equal(amp, requests, 'reopening within the session shows the cached result');
-    assert.ok((await sections(dialog)).partial.length >= 2);
-    await dialog.locator('.dl-dialog-foot .dl-dialog-cancel').last().click();
+    assert.ok((await sections(dialog)).partial.length >= 1);
+    await dialog.locator('.dlg-close:not(.rc-copy)').click();
 
     // 2. in Hendrix（默认的主要地区）：us / jp 列为其他版本，de 不在默认范围内
     await openPage(page, base + album('in', 'are-you-experienced-deluxe-version', HENDRIX));
@@ -128,7 +130,7 @@ async function sections(dialog) {
     const jp = s.edition.find((g) => g.ccs.includes('jp'));
     assert.ok(jp && /345300270/.test(jp.label) && !jp.ccs.includes('de'), `jp release: ${JSON.stringify(jp)}`);
     assert.match(jp.hrefs[0], /\/album\/[^/]+\/345300270$/);
-    await dialog.locator('.dl-dialog-foot .dl-dialog-cancel').last().click();
+    await dialog.locator('.dlg-close:not(.rc-copy)').click();
 
     // 3. 已下架的专辑：页面加载失败，提示里有区域检测；查完显示搜索链接（中文界面，窄屏）
     await page.setViewportSize({ width: 390, height: 800 });
@@ -138,9 +140,9 @@ async function sections(dialog) {
     assert.equal(await page.locator('#alert .alert-action').textContent(), '区域检测');
     await page.locator('#alert .alert-action').click();
     dialog = await run(page);
-    assert.match(await dialog.locator('.rc-empty').textContent(), /检测的 \d+ 个地区都没有这张专辑，可勾选「所有地区」再检测/);
+    assert.match(await dialog.locator('.rc-empty').textContent(), /主要地区都没有这张专辑/);
     assert.equal(await dialog.locator('.rc-empty a').getAttribute('href'), '/?q=nando%20datte%20yakusoku');
-    assert.match(await dialog.locator('.rc-section.is-none .rc-section-head').textContent(), /不可用 · \d+ 个地区/);
+    assert.match(await dialog.locator('.rc-section.is-none .rc-section-head').textContent(), /不可用\d+/);
     const box = await dialog.boundingBox();
     assert.ok(box.width <= 390, 'dialog fits a phone screen');
     if (shots) await page.screenshot({ path: path.join(shots, 'region-check-mobile.png') });

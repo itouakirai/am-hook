@@ -212,10 +212,10 @@ async function assertRcSectionsNotClipped(page, label) {
           out.push(`${name}: head clipped (${hr.top.toFixed(1)}..${hr.bottom.toFixed(1)} vs ${secRect.top.toFixed(1)}..${secRect.bottom.toFixed(1)})`);
         }
       }
-      for (const chip of sec.querySelectorAll('.rc-chip')) {
+      for (const chip of sec.querySelectorAll('.rc-cell')) {
         const cr = chip.getBoundingClientRect();
         if (cr.top < secRect.top - 1 || cr.bottom > secRect.bottom + 1) {
-          out.push(`${name}: chip "${chip.textContent}" clipped (${cr.top.toFixed(1)}..${cr.bottom.toFixed(1)} vs ${secRect.top.toFixed(1)}..${secRect.bottom.toFixed(1)})`);
+          out.push(`${name}: cell "${chip.textContent}" clipped (${cr.top.toFixed(1)}..${cr.bottom.toFixed(1)} vs ${secRect.top.toFixed(1)}..${secRect.bottom.toFixed(1)})`);
         }
       }
     }
@@ -333,25 +333,43 @@ async function openAlbumMore(page) {
       await acDialog.locator('.dlg-close').click();
       await acDialog.waitFor({ state: 'detached' });
 
-      // .rc-dialog：打开不发请求，默认只查主要地区，顺序执行，分组可折叠，点击链接立即关闭
+      // .rc-dialog：打开不发请求，默认只查主要地区；切到「所有地区」只补查剩下的；每个地区只出现一次；图例可筛选
       await openAlbumMore(page);
       await page.locator('.menu .menu-label', { hasText: /^区域检测$/ }).click();
       const rcDialog = page.locator('dialog.rc-dialog[open]');
+      const rcDone = page.locator('dialog.rc-dialog[data-state="done"]');
+      const rcStart = rcDialog.locator('.dl-dialog-foot button').last();
       await rcDialog.waitFor();
       assert.equal(stats.regionQueries, 0, 'Region check must not auto-start on open');
-      assert.equal(await rcDialog.locator('.ac-option input').isChecked(), false, 'All regions defaults unchecked');
-      await rcDialog.locator('.ac-option input').check();
-      await rcDialog.locator('.dl-dialog-start').click();
-      await page.locator('dialog.rc-dialog[data-state="done"]').waitFor({ timeout: 15000 });
-      assert.ok(await rcDialog.locator('.rc-section.is-full').count() > 0);
-      assert.ok(await rcDialog.locator('.rc-section.is-partial').count() > 0);
-      assert.ok(await rcDialog.locator('.rc-section.is-edition').count() > 0);
-      assert.ok(await rcDialog.locator('.rc-section.is-none').count() > 0);
-      assert.equal(await rcDialog.locator('.rc-key .rc-chip').count(), 2);
+      assert.equal(await rcDialog.locator('input[value="main"]').isChecked(), true, 'main regions by default');
+      assert.match(await rcDialog.locator('.rc-intro').textContent(), /将检测：美国、中国/);
+      await snap(page, 'rc-dialog-idle-dark.png');
+      await rcStart.click();
+      await rcDone.waitFor({ timeout: 15000 });
+      const mainQueries = stats.regionQueries;
+      assert.ok(mainQueries < 8, 'only the main regions are checked');
+      assert.equal(await rcStart.textContent(), '重新检测');
+      await rcDialog.locator('.rc-seg-item', { hasText: '所有地区' }).click();
+      assert.equal(stats.regionQueries, mainQueries, 'switching the scope requests nothing');
+      assert.equal(await rcStart.textContent(), `继续检测（剩 ${8 - mainQueries} 个）`);
+      await rcStart.click();
+      await page.waitForFunction(() => document.querySelector('dialog.rc-dialog[data-state="done"] .rc-rerun')?.hidden);
+      assert.equal(stats.regionQueries, 8, 'regions already checked are not requested again');
+      assert.equal(await rcDialog.locator('.rc-summary').textContent(), '8 个地区中有 4 个完整可用');
+      for (const kind of ['full', 'edition', 'none']) assert.equal(await rcDialog.locator(`.rc-section.is-${kind}`).count(), 1, kind);
+      assert.deepEqual(await rcDialog.locator('.rc-account [data-cc]').evaluateAll((n) => n.map((x) => x.dataset.cc)), ['us', 'cn']);
+      assert.match(await rcDialog.locator('.rc-account [data-cc="cn"]').textContent(), /部分 2\/5/);
+      const listed = await rcDialog.locator('[data-cc]').evaluateAll((n) => n.map((x) => x.dataset.cc));
+      assert.deepEqual([...listed].sort(), ['cn', 'de', 'fr', 'gb', 'hk', 'jp', 'tw', 'us'], 'each region is listed once');
       await rcDialog.locator('.rc-missing summary').first().click();
       await assertRcSectionsNotClipped(page, 'rc-dialog dark');
       await snap(page, 'rc-dialog-dark.png');
-      await rcDialog.locator('.rc-section.is-partial .rc-chip').first().click();
+      await rcDialog.locator('.rc-pill.is-none').click();
+      assert.deepEqual(await rcDialog.locator('[data-cc]').evaluateAll((n) => n.map((x) => x.dataset.cc).sort()), ['fr', 'gb'], 'legend filters the list');
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset.focus), 'pill:none', 'focus survives the redraw');
+      await rcDialog.locator('.rc-pill.is-none').click();
+      assert.equal(await rcDialog.locator('.rc-missing').first().evaluate((d) => d.open), true, 'expanded tracks survive the redraw');
+      await rcDialog.locator('.rc-account a[data-cc="cn"]').click();
       await page.locator('dialog.rc-dialog').waitFor({ state: 'detached' });
 
       // .lib-dialog：新建歌单对话框 + 遮罩轻点关闭
@@ -411,7 +429,7 @@ async function openAlbumMore(page) {
       await page.locator('.menu .menu-label', { hasText: /^Check regions$/ }).click();
       const rcDialog = page.locator('dialog.rc-dialog[open]');
       await rcDialog.waitFor();
-      await rcDialog.locator('.ac-option input').check();
+      await rcDialog.locator('.rc-seg-item', { hasText: 'All regions' }).click();
       await rcDialog.locator('.dl-dialog-start').click();
       await page.locator('dialog.rc-dialog[data-state="done"]').waitFor({ timeout: 15000 });
       await assertRcSectionsNotClipped(page, 'rc-dialog light');
@@ -501,10 +519,61 @@ async function openAlbumMore(page) {
       await page.locator('dialog.rc-dialog[data-state="done"]').waitFor({ timeout: 15000 });
       await noOverflow(page, `rc-dialog ${width}/${scheme}`);
       await assertRcSectionsNotClipped(page, `rc-dialog ${width}/${scheme}`);
-      if (saveShots && scheme === 'light') await snap(page, 'rc-dialog-mobile-light.png');
+      if (saveShots) await snap(page, `rc-dialog-mobile-${scheme}.png`);
       await page.keyboard.press('Escape');
       await rcDialog.waitFor({ state: 'detached' });
 
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 5. 区域检测：约 170 个地区，中途被限流 → 保留结果并接着查；大分组折叠、筛选与搜索
+    for (const [width, height, scheme] of [[390, 844, 'light'], [1280, 900, 'dark']]) {
+      const { context, page, errors } = await createCtx(browser, { width, height, colorScheme: scheme, lang: 'zh' });
+      const codes = ('ae ag ai al am ao ar at au az ba bb be bf bg bh bj bm bn bo br bs bt bw by bz ca cd cg ch ci cl cm cn co cr cv cy cz de dk dm do dz ec ee eg es '
+        + 'fi fj fm fr ga gb gd ge gh gm gr gt gw gy hk hn hr hu id ie il in iq is it jm jo jp ke kg kh kn kr kw ky kz la lb lc lk lr lt lu lv ly ma md me mg mk ml mm '
+        + 'mn mo mr ms mt mu mv mw mx my mz na ne ng ni nl no np nz om pa pe pg ph pk pl pt pw py qa ro rs ru rw sa sb sc se sg si sk sl sn sr st sv sz tc td th tj tm '
+        + 'tn to tr tt tw tz ua ug us uy uz vc ve vg vn vu xk ye za zm zw').split(' ');
+      const asked = [];
+      let limitAt = 60;
+      await context.route('**/amp/v1/storefronts', (route) => route.fulfill({ json: { data: codes.map((id) => ({ id, attributes: { name: id.toUpperCase(), defaultLanguageTag: 'en-US', supportedLanguageTags: ['en-US'] } })) } }));
+      await context.route(/\/amp\/v1\/catalog\/[a-z]{2}\/albums\?/, (route) => {
+        const cc = new URL(route.request().url()).pathname.split('/')[4];
+        if (asked.length === limitAt) {
+          limitAt = -1;
+          return route.fulfill({ status: 429, headers: { 'retry-after': '30' }, json: { errors: [{ detail: 'Apple rate limited this server' }] } });
+        }
+        asked.push(cc);
+        const kind = { by: 'cn', kz: 'cn', uz: 'cn', at: 'de', ch: 'de', al: 'gb', pk: 'gb', st: 'gb', gb: 'us', fr: 'us' }[cc] || cc;
+        return route.fulfill({ json: regionResponse(kind) });
+      });
+      await page.goto(BASE + '/https://music.apple.com/us/album/midnight-horizon/100');
+      await page.locator('#tracks .track').first().waitFor();
+      await openAlbumMore(page);
+      await page.locator('.menu .menu-label', { hasText: /^区域检测$/ }).click();
+      const rc = page.locator('dialog.rc-dialog[open]');
+      await rc.locator('.rc-seg-item', { hasText: '所有地区' }).click();
+      const go = rc.locator('.dl-dialog-foot button').last();
+      await go.click();
+      await rc.locator('.rc-summary.is-bad').waitFor({ timeout: 20000 });
+      assert.match(await rc.locator('.rc-summary').textContent(), new RegExp(`Apple 限制了请求频率，已停止（${codes.length - 60} 个地区未检测），约 30 秒后可继续`));
+      await noOverflow(page, `rc limited ${width}`);
+      await snap(page, `rc-dialog-limited-${width}.png`);
+      await go.click();
+      await page.waitForFunction(() => document.querySelector('dialog.rc-dialog[data-state="done"] .rc-rerun')?.hidden, null, { timeout: 30000 });
+      assert.deepEqual([...asked].sort(), [...codes].sort(), 'continuing asks each region exactly once');
+      assert.equal(await rc.locator('.rc-section.is-full').evaluate((d) => d.open), false, 'the large full group starts collapsed');
+      assert.equal(await rc.locator('.rc-section.is-partial').evaluate((d) => d.open), true);
+      await noOverflow(page, `rc all ${width}`);
+      await snap(page, `rc-dialog-all-${width}.png`);
+      await rc.locator('.rc-search').fill('日本');
+      assert.deepEqual(await rc.locator('[data-cc]').evaluateAll((n) => n.map((x) => x.dataset.cc)), ['jp']);
+      assert.equal(await page.evaluate(() => document.activeElement?.type), 'search', 'typing keeps the focus');
+      await rc.locator('.rc-search').fill('');
+      await rc.locator('.rc-section.is-full .rc-section-head').click();
+      await assertRcSectionsNotClipped(page, `rc all ${width}`);
+      await rc.locator('.rc-body').evaluate((n) => { n.scrollTop = 700; });
+      await snap(page, `rc-dialog-expanded-${width}.png`);
       assert.deepEqual(errors, []);
       await context.close();
     }
