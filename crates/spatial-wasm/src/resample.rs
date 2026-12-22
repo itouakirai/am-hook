@@ -101,7 +101,7 @@ impl Resampler {
 /// 按 8 路累加，便于编译器向量化
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut sum = [0.0f32; 8];
-    for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+    for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
         for i in 0..8 {
             sum[i] += a[i] * b[i];
         }
