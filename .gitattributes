@@ -1,0 +1,4 @@
+# 内嵌进 wasm 的文本（include_str!）：各系统检出的内容必须相同，否则产物不能逐字节复现（scripts/build-wasm.mjs）
+*.b64 text eol=lf
+*.sh text eol=lf
+*.wasm binary

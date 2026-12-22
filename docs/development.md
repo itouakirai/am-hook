@@ -14,13 +14,23 @@ The binary is written to `target/release/am-hook` (`am-hook.exe` on Windows). Al
 
 | Asset (under `web/`) | Source | Rebuild |
 |---|---|---|
-| `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm`, `joc/joc.wasm`, `spatial/spatial.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm`, `crates/joc-wasm`, `crates/spatial-wasm` (and the crates they use) | `rustup target add wasm32-unknown-unknown` and [binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` (or `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`), then `scripts/build-wasm.sh`. `hook.wasm`, `media.wasm`, `joc.wasm` and `spatial.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; AES, joc-core and the spatial renderer stay at `opt-level` 3 because they are hot paths). Commit only `wasm-opt`-optimized output |
+| `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm`, `joc/joc.wasm`, `spatial/spatial.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm`, `crates/joc-wasm`, `crates/spatial-wasm` (and the crates they use) | `node scripts/build-wasm.mjs`, see [Rebuilding the wasm](#rebuilding-the-wasm). `hook.wasm`, `media.wasm`, `joc.wasm` and `spatial.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; AES, joc-core and the spatial renderer stay at `opt-level` 3 because they are hot paths) |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <path-to-typescript-package>` |
 | `lyrics/amll-core.mjs`, `lyrics/amll.css` | `@applemusic-like-lyrics/core`, see [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules>` |
 | `joc/rosella/*.personalized_headphone` | Studio2F default + 20 SADIE II subjects converted to Rosella | Committed directly, see [joc/NOTICE.md](../web/joc/NOTICE.md) |
 | `joc/apple/*.appleir`, `spatial/scotty.bin` | Apple Spatial `.ir` / `.aupreset` assets and the Scotty steering tables | `node scripts/pack-apple-ir.mjs <assets-dir>` |
 
 The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) needs only Node and writes `dist/` from the same asset table.
+
+### Rebuilding the wasm
+
+```sh
+rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown   # once
+node scripts/build-wasm.mjs            # rebuild everything, or name modules, e.g. joc spatial
+node scripts/build-wasm.mjs --check    # compare only, write nothing
+```
+
+Node is needed too (`npx` downloads a pinned `wasm-opt`). The same source should give byte-identical files on Windows, Linux and macOS, in any directory; CI verifies this with `--check` on all three, so you can build the files yourself to verify the ones in the repository. The script pins its Rust and binaryen versions independently of the toolchain you normally build with. After changing either of them, a relevant dependency in `Cargo.lock` or the sources under `crates/`, rebuild and commit the result together.
 
 ### Adding a front-end file
 

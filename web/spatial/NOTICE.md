@@ -1,6 +1,6 @@
 # Spatialize Stereo provenance
 
-`spatial.wasm` (`crates/spatial-wasm`, built by `scripts/build-wasm.sh`) turns decrypted
+`spatial.wasm` (`crates/spatial-wasm`, built by `scripts/build-wasm.mjs`) turns decrypted
 ALAC / AAC-LC packets into headphone spatial audio and encodes it as FLAC for MSE:
 
 - **Scotty upmixer** (`crates/joc-core/src/apple/scotty.rs`): stereo to 5.1, ported from

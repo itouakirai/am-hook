@@ -63,3 +63,21 @@ jobs:
         # 离线，只需要 runner 自带的 Node；结果与平台无关，只在 Linux 跑
         if: runner.os == 'Linux'
         run: node tests/run.mjs unit
+
+  wasm:
+    # web/ 下的 wasm 与源码一致，并且在各系统上都能逐字节复现（scripts/build-wasm.mjs）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown --no-self-update
+
+      - name: Rebuild and compare
+        run: node scripts/build-wasm.mjs --check

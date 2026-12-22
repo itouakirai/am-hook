@@ -14,13 +14,23 @@ cargo build --release
 
 | 产物（`web/` 下） | 源码 | 重新生成 |
 |---|---|---|
-| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm`、`spatial/spatial.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`、`crates/spatial-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm`、`joc.wasm` 与 `spatial.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；AES、joc-core 与空间渲染是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
+| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm`、`spatial/spatial.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`、`crates/spatial-wasm`（及它们用到的 crate） | `node scripts/build-wasm.mjs`，见[重新生成 wasm](#重新生成-wasm)。`hook.wasm`、`media.wasm`、`joc.wasm` 与 `spatial.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；AES、joc-core 与空间渲染是热点，保持 `opt-level` 3） |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <typescript 包路径>` |
 | `lyrics/amll-core.mjs`、`lyrics/amll.css` | `@applemusic-like-lyrics/core`，见 [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules 路径>` |
 | `joc/rosella/*.personalized_headphone` | Studio2F 默认调校 + 转为 Rosella 格式的 20 套 SADIE II 受试者 | 直接提交，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
 | `joc/apple/*.appleir`、`spatial/scotty.bin` | Apple 空间音频 `.ir` / `.aupreset` 预设资源与 Scotty 转向表 | `node scripts/pack-apple-ir.mjs <资源目录>` |
 
 serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）只需要 Node，按同一张资源表生成 `dist/`。
+
+### 重新生成 wasm
+
+```sh
+rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown   # 只需一次
+node scripts/build-wasm.mjs            # 重新生成全部；也可只写名称，如 joc spatial
+node scripts/build-wasm.mjs --check    # 只比较，不写文件
+```
+
+还需要 Node（`npx` 会下载固定版本的 `wasm-opt`）。同一份源码在 Windows、Linux 与 macOS 的任何目录下都应得到逐字节相同的文件，CI 在三个系统上用 `--check` 验证，因此可以自行编译来核对仓库里的产物。Rust 与 binaryen 的版本由脚本固定，与平常构建用的工具链无关；升级它们、`Cargo.lock` 中相关依赖或 `crates/` 下的源码后，要重新生成并一起提交。
 
 ### 新增前端文件
 

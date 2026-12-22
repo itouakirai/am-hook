@@ -151,7 +151,7 @@ crates/
 serverless/            serverless 后端：core.mjs（对应 amp.rs 与 handlers.rs）、cloudflare.mjs（Worker 入口）
 api/handler.mjs        Vercel Edge Function 入口（目录名由 Vercel 规定）
 vendor/                生成 web/ 文件所用的第三方源码：alac（ALAC 解码器）、amll（歌词播放器打包入口）、cea608（hls.js 的解析器）
-scripts/               build-wasm.sh、build-static.mjs（serverless 的 dist/）、build-amll.cjs、build-cea608.cjs、pack-apple-ir.mjs
+scripts/               build-wasm.mjs、build-static.mjs（serverless 的 dist/）、build-amll.cjs、build-cea608.cjs、pack-apple-ir.mjs
 tests/                 Rust 集成测试（*.rs）与 Node 测试：unit/、ui/、live/、support/（共用工具）、run.mjs
 docs/                  本文档与 README 截图
 ```

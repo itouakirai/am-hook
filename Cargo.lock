@@ -1907,6 +1907,7 @@ dependencies = [
  "am-alac",
  "am-flac",
  "joc-core",
+ "log",
  "symphonia-codec-aac",
  "symphonia-core",
 ]

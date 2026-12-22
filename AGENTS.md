@@ -62,7 +62,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 - 经典脚本（`app.html` 按顺序加载 `i18n.js` `host.js` `wrapper.js` `decrypt/decrypt.js` `player/automix.js` `player/player.js`）
   挂全局：`AmI18n` `AM_HOOK_HOST` `AmWrapper` `AmDecrypt` `AmAutomix` `AmHook`；ES 模块从 `window` 取。
   同一模块经两个地址（哈希与原地址）加载会得到两个实例：页面里的测试要 import 哈希地址。
-- 改了 `crates/` 中 wasm 相关 crate：运行 `scripts/build-wasm.sh`（需要 `wasm-opt`），提交 `web/` 下更新的 `.wasm`。
+- 改了 `crates/` 中 wasm 相关 crate：运行 `node scripts/build-wasm.mjs`，提交 `web/` 下更新的 `.wasm`。产物必须能在任何系统上逐字节复现（CI 用 `--check` 在三个系统上验证）：不要手工调用 `cargo` / `wasm-opt` 生成，内嵌的文本文件要在 `.gitattributes` 固定为 LF。
 - `crates/joc-core` 与 `tests/unit/joc_wasm.mjs` 按参考实现**逐位**比对 SHA-256：不要改变浮点运算顺序。
 - 空间化立体声必须超前渲染后交给 MSE（不要改成 AudioWorklet 实时处理）：后台播放、无缝衔接与 AutoMix 都依赖 `<audio>`。
 - 服务端接口改动要同时改 `src/`（`handlers.rs`/`amp.rs`）与 `serverless/core.mjs`，`tests/unit/serverless.mjs` 覆盖后者。
@@ -96,7 +96,7 @@ node tests/run.mjs live [过滤]                           # AM_HOOK_URL 指向�
 - 运行中的 `am-hook` 二进制会锁住文件（Windows）：`cargo build` / `cargo test` 前先停掉服务端，否则报 os error 5。
 - Playwright 用 `playwright-core`，装在 `target/pw`（`npm install --prefix target/pw playwright-core`，`target/` 可能被清掉）；
   `tests/run.mjs` 会自动找到它。live 测试需要系统 Chrome（`channel: 'chrome'`）。
-- 没有 `wasm-opt` 时：`npx -y -p binaryen@123.0.0 wasm-opt …`。wasm 构建可复现：源码不变则产物逐字节相同。
+- `node scripts/build-wasm.mjs` 固定用 Rust 1.97.1 与 binaryen 123.0.0（缺工具链时会提示安装命令），与本机默认工具链无关。
 - CI 的 Rust 比本地新，`clippy -D warnings` 可能出现本地没有的 lint；发布前用 CI 同版本工具链另跑一次（见发布文档）。
 
 ## 协作约定
@@ -115,7 +115,6 @@ node tests/run.mjs live [过滤]                           # AM_HOOK_URL 指向�
 **通用注意事项**：
 
 - 优先用 `npx.cmd` / `npm.cmd`（部分外壳直接 `npx` 报 os error 193）；`timeout` 不是 coreutils，等待用 `node -e "setTimeout(()=>{},N)"`。
-- `scripts/build-wasm.sh` 在部分 Windows bash 下找不到 `cargo`，可按脚本步骤手工执行并配合 `npx.cmd -y -p binaryen@123.0.0 wasm-opt`。
 - 临时文件一律用项目相对路径（`target/`），避免使用 `/tmp`（编辑工具与部分外壳看到的 `/tmp` 不一致）。
 
 **使用 brush / Git Bash 时**（PowerShell 不适用以下 bash 语法，按 PowerShell 原生语法执行即可）：

@@ -19,7 +19,7 @@ headphone/speaker output in pure Rust with **no FFmpeg dependency**:
   [am-hook-joc](https://github.com/TheM14/am-hook-joc) /
   [JustOneCacophony](https://github.com/TheM14/JustOneCacophony) by TheM14,
   available under AGPL-3.0-only or MIT (`crates/joc-core/LICENSE`).
-- `crates/joc-wasm` exposes the unified C ABI built by `scripts/build-wasm.sh`.
+- `crates/joc-wasm` exposes the unified C ABI built by `scripts/build-wasm.mjs`.
 
 `crates/joc-core/tests/fixture.rs`, `tests/unit/joc_wasm.mjs`, and
 `tests/unit/apple_spatial.mjs` verify the native and wasm builds against the

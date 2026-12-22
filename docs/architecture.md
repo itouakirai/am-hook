@@ -154,7 +154,7 @@ crates/
 serverless/            Serverless backend: core.mjs (counterpart of amp.rs and handlers.rs), cloudflare.mjs (Worker entry)
 api/handler.mjs        Vercel Edge Function entry (the directory name is fixed by Vercel)
 vendor/                Third-party sources of generated web files: alac (ALAC decoder), amll (lyrics player bundle), cea608 (hls.js parser)
-scripts/               build-wasm.sh, build-static.mjs (dist/ for serverless), build-amll.cjs, build-cea608.cjs, pack-apple-ir.mjs
+scripts/               build-wasm.mjs, build-static.mjs (dist/ for serverless), build-amll.cjs, build-cea608.cjs, pack-apple-ir.mjs
 tests/                 Rust integration tests (*.rs) and Node suites: unit/, ui/, live/, support/ (shared helpers), run.mjs
 docs/                  This documentation and the README screenshots
 ```

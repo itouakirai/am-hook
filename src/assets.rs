@@ -110,7 +110,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("player/player.js"),
     asset!("player/queue.js"),
     asset!("player/automix.js"),
-    // 歌曲的浏览器端解密：主线程入口、Worker 与核心（crates/am-wasm 编译产物，见 scripts/build-wasm.sh）
+    // 歌曲的浏览器端解密：主线程入口、Worker 与核心（crates/am-wasm 编译产物，见 scripts/build-wasm.mjs）
     asset!("decrypt/decrypt.js"),
     asset!("decrypt/hook-worker.js"),
     asset!("decrypt/hook.wasm"),

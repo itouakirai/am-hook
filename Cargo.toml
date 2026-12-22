@@ -61,7 +61,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 
-# 浏览器 wasm（hook.wasm、media.wasm，见 scripts/build-wasm.sh）：按体积优化，
+# 浏览器 wasm（hook.wasm、media.wasm，见 scripts/build-wasm.mjs）：按体积优化，
 # 只有解密热点（AES）保持 opt-level 3，速度与全部 3 时相当
 [profile.wasm]
 inherits = "release"
