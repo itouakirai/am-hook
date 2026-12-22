@@ -30,7 +30,7 @@ node scripts/build-wasm.mjs            # 重新生成全部；也可只写名称
 node scripts/build-wasm.mjs --check    # 只比较，不写文件
 ```
 
-还需要 Node（`npx` 会下载固定版本的 `wasm-opt`）。同一份源码在 Windows、Linux 与 macOS 的任何目录下都应得到逐字节相同的文件，CI 在三个系统上用 `--check` 验证，因此可以自行编译来核对仓库里的产物。Rust 与 binaryen 的版本由脚本固定，与平常构建用的工具链无关；升级它们、`Cargo.lock` 中相关依赖或 `crates/` 下的源码后，要重新生成并一起提交。
+还需要 Node（`npx` 会下载固定版本的 `wasm-opt`）。同一份源码在任何目录下都得到逐字节相同的文件：已在 Windows 与 Linux 上验证，CI 每次在 Linux 上用 `--check` 比对（macOS 未验证，按设计也应相同），因此可以自行编译来核对仓库里的产物。Rust 与 binaryen 的版本由脚本固定，与平常构建用的工具链无关；升级它们、`Cargo.lock` 中相关依赖或 `crates/` 下的源码后，要重新生成并一起提交。
 
 ### 新增前端文件
 

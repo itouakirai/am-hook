@@ -1,6 +1,6 @@
 // 编译浏览器端的 wasm（产物随仓库内嵌进二进制）：
 //   node scripts/build-wasm.mjs [名称…]          重新生成 web/ 下的产物，默认全部；名称为 hook flac media joc spatial
-//   node scripts/build-wasm.mjs --check [名称…]  只编译并与 web/ 下的文件比较，不一致时退出码为 1（CI 在三个系统上运行）
+//   node scripts/build-wasm.mjs --check [名称…]  只编译并与 web/ 下的文件比较，不一致时退出码为 1（CI 在 Linux 上运行）
 // 修改 crates/ 下任一相关 crate 后需重新运行并提交产物。
 //
 // 产物可复现：同一份源码在任何系统、任何目录下编译都逐字节相同。为此固定了下面这些，改动任何一项都要重新生成全部产物：

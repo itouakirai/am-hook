@@ -22,8 +22,8 @@ GitHub Actions 会自动编译以下平台的二进制文件：
 
 - `am-hook-windows-x86_64.exe` - Windows 64位
 - `am-hook-linux-x86_64` - Linux 64位
-- `am-hook-macos-x86_64` - macOS Intel
-- `am-hook-macos-aarch64` - macOS Apple Silicon
+
+macOS 不在 CI 中测试和编译（runner 很难排到），用户自行从源码编译。
 
 所有文件会自动上传到 GitHub Release。
 
@@ -63,9 +63,9 @@ Windows 无法替换正在运行的可执行文件，更新过程如下：
    - 将 `am-hook-new.exe` 重命名为原来的 exe 文件名
    - 重新启动 am-hook
 
-#### Linux/macOS 系统
+#### Linux 系统
 
-Unix 系统会自动完成更新：
+程序会自动完成更新：
 
 1. 当前版本复制备份为同目录下的 `am-hook-backup`
 2. 新版本原子替换当前可执行文件（文件名不变）；替换失败时当前文件保持不变
@@ -91,14 +91,14 @@ Unix 系统会自动完成更新：
    ```
 4. 提交 `chore: release vX.Y.Z`，打轻量 tag `vX.Y.Z`
 5. 先推送 `main`，再推送 tag
-6. `release.yml` 编译 4 个平台的二进制，并从两份更新日志中按 `## vX.Y.Z` 取出对应小节作为 Release 说明（附上 `.github/RELEASE_TEMPLATE.md` 的「下载」部分）
+6. `release.yml` 编译 Windows 与 Linux 的二进制，并从两份更新日志中按 `## vX.Y.Z` 取出对应小节作为 Release 说明（附上 `.github/RELEASE_TEMPLATE.md` 的「下载」部分）
 7. 用 `gh run list` 确认 **Build Test** 与 Release 都通过：CI 用最新的 stable Rust 跑 `clippy -D warnings`，可能有本地版本还没有的 lint
 
 ## 测试
 
 每次推送到 `main` 分支或创建 PR 时，`build-test.yml` 会自动运行：
 
-- 在 Ubuntu、Windows、macOS 上运行 `cargo check`、`cargo build` 与 `cargo test --workspace`
-- 在 Ubuntu 上运行 `cargo clippy --workspace --all-targets -- -D warnings` 与 `node tests/run.mjs unit`
+- 在 Ubuntu、Windows 上运行 `cargo check`、`cargo build` 与 `cargo test --workspace`
+- 在 Ubuntu 上运行 `cargo clippy --workspace --all-targets -- -D warnings` 与 `node tests/run.mjs unit`，并重新编译 wasm 与仓库比对（`node scripts/build-wasm.mjs --check`）
 
 浏览器界面测试（`node tests/run.mjs ui`）与需要 Apple CDN / wrapper-lite 的在线测试（`node tests/run.mjs live`、`cargo test --test e2e_test -- --ignored`）不在 CI 中运行，发布前请在本地执行，见 [development.zh-CN.md](development.zh-CN.md#测试)。

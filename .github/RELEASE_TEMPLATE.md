@@ -18,8 +18,7 @@
 
 - **Windows**: `am-hook-windows-x86_64.exe`
 - **Linux**: `am-hook-linux-x86_64`
-- **macOS Intel**: `am-hook-macos-x86_64`
-- **macOS Apple Silicon**: `am-hook-macos-aarch64`
+- **macOS**: 不提供预编译文件，请从源码编译 / no prebuilt binary, build from source: `cargo build --release`
 
 ### 自动更新 / Auto Update
 

@@ -24,7 +24,7 @@
 | `--amp-keepalive <SECONDS>` | `30` | Keeps the amp-api connection warm: after this long idle, sends a tiny request (0 disables). The token is fetched and the connection opened at startup either way |
 | `--amp-cache-mb <MB>` | `32` | amp-api response cache (catalog 5 min, storefronts 24 h; 0 disables). Identical concurrent requests always share one upstream request. When Apple answers HTTP 429, requests to that host stop being forwarded for a cooldown (amp-api sends no `Retry-After`: 1 min, doubling on each further 429 up to 30 min, plus 0–25 % jitter); meanwhile the proxy answers 429 with `Retry-After` itself, and cached responses are still served. A token that amp-api rejects (401/403) is only re-fetched when it is older than 30 s |
 | `--check-update` | off | Checks GitHub Releases for a newer version at startup and logs it |
-| `--auto-update` | off | Like `--check-update`, and also downloads the new binary for this platform and replaces the current one (the old one is kept as a backup); restart am-hook afterwards. On Windows the running exe cannot be replaced, so the log lists the manual steps |
+| `--auto-update` | off | Like `--check-update`, and also downloads the new binary for this platform and replaces the current one (the old one is kept as a backup); restart am-hook afterwards. On Windows the running exe cannot be replaced, so the log lists the manual steps. Platforms without a prebuilt binary (such as macOS) are only told about the new version and need to build it |
 
 ## Request Log
 

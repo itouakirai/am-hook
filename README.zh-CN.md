@@ -58,7 +58,7 @@
 
 ## 快速开始
 
-从 [Releases](https://github.com/itouakirai/am-hook/releases/latest) 下载 Windows / Linux / macOS 的预编译二进制，或自行构建：
+从 [Releases](https://github.com/itouakirai/am-hook/releases/latest) 下载 Windows / Linux（x86_64）的预编译二进制；macOS 与其他平台请自行构建（需要 [Rust](https://rustup.rs/)）：
 
 ```sh
 cargo build --release

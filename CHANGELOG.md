@@ -9,8 +9,9 @@
 - ✨ 重新设计专辑「区域检测」弹窗：顶部给出结论、兼作进度的状态条与可筛选列表的图例，每个地区只列一次、账号地区在前；可在主要地区与所有地区间切换并只查询还没有结果的地区，停止或被限流后从中断处继续；手机上留出更多空间显示结果
 
 ### 变更
-- 🔧 浏览器端 wasm 可在 Windows 与 Linux 上逐字节复现，不再包含编译机器的本地路径：新增 `node scripts/build-wasm.mjs`（固定 Rust 与 binaryen 版本，`--check` 只核对不写文件），CI 在 Linux、Windows、macOS 上重新编译并比对
+- 🔧 浏览器端 wasm 可在 Windows 与 Linux 上逐字节复现，不再包含编译机器的本地路径：新增 `node scripts/build-wasm.mjs`（固定 Rust 与 binaryen 版本，`--check` 只核对不写文件），CI 每次推送都重新编译并比对
 - ⚡ ALAC 转 FLAC 改用新的共享编码器 `crates/am-flac`，仍为无损，输出更小（测试样本约小 14%）
+- 📦 不再提供 macOS 预编译二进制，CI 也不再测试 macOS：请用 `cargo build --release` 自行编译。旧版 macOS 程序的 `--auto-update` 会提示下载失败，现有文件不受影响
 
 ## v0.7.9 (2026-12-21)
 

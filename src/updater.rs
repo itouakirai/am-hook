@@ -131,9 +131,8 @@ fn platform_asset_name() -> Result<&'static str, Error> {
     match (os, arch) {
         ("windows", "x86_64") => Ok("am-hook-windows-x86_64.exe"),
         ("linux", "x86_64") => Ok("am-hook-linux-x86_64"),
-        ("macos", "x86_64") => Ok("am-hook-macos-x86_64"),
-        ("macos", "aarch64") => Ok("am-hook-macos-aarch64"),
-        _ => Err(format!("No prebuilt release for platform: {}-{}", os, arch).into()),
+        // macOS 等平台不提供预编译文件（.github/workflows/release.yml）
+        _ => Err(format!("No prebuilt release for {}-{}, build from source: https://github.com/{}", os, arch, GITHUB_REPO).into()),
     }
 }
 

@@ -13,7 +13,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
 
     runs-on: ${{ matrix.os }}
 
@@ -65,13 +65,9 @@ jobs:
         run: node tests/run.mjs unit
 
   wasm:
-    # web/ 下的 wasm 与源码一致，并且在各系统上都能逐字节复现（scripts/build-wasm.mjs）
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-
-    runs-on: ${{ matrix.os }}
+    # web/ 下的 wasm 与源码一致，并且能逐字节复现（scripts/build-wasm.mjs）。只在 Linux 上比对：
+    # 产物多在 Windows 上生成，两边一致就说明没有忘记重建，也没有混进与系统有关的内容
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7

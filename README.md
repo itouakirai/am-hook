@@ -58,7 +58,7 @@ By default **decryption happens entirely in the browser**. The server only talks
 
 ## Quick Start
 
-Download a prebuilt binary for Windows, Linux or macOS from [Releases](https://github.com/itouakirai/am-hook/releases/latest), or build it yourself:
+Download a prebuilt binary for Windows or Linux (x86_64) from [Releases](https://github.com/itouakirai/am-hook/releases/latest). On macOS and other platforms, build it yourself (needs [Rust](https://rustup.rs/)):
 
 ```sh
 cargo build --release

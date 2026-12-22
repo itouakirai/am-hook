@@ -30,7 +30,7 @@ node scripts/build-wasm.mjs            # rebuild everything, or name modules, e.
 node scripts/build-wasm.mjs --check    # compare only, write nothing
 ```
 
-Node is needed too (`npx` downloads a pinned `wasm-opt`). The same source should give byte-identical files on Windows, Linux and macOS, in any directory; CI verifies this with `--check` on all three, so you can build the files yourself to verify the ones in the repository. The script pins its Rust and binaryen versions independently of the toolchain you normally build with. After changing either of them, a relevant dependency in `Cargo.lock` or the sources under `crates/`, rebuild and commit the result together.
+Node is needed too (`npx` downloads a pinned `wasm-opt`). The same source gives byte-identical files in any directory: this is verified on Windows and Linux, and CI compares them with `--check` on Linux for every push (macOS is untested but should match by design), so you can build the files yourself to verify the ones in the repository. The script pins its Rust and binaryen versions independently of the toolchain you normally build with. After changing either of them, a relevant dependency in `Cargo.lock` or the sources under `crates/`, rebuild and commit the result together.
 
 ### Adding a front-end file
 

@@ -62,7 +62,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 - 经典脚本（`app.html` 按顺序加载 `i18n.js` `host.js` `wrapper.js` `decrypt/decrypt.js` `player/automix.js` `player/player.js`）
   挂全局：`AmI18n` `AM_HOOK_HOST` `AmWrapper` `AmDecrypt` `AmAutomix` `AmHook`；ES 模块从 `window` 取。
   同一模块经两个地址（哈希与原地址）加载会得到两个实例：页面里的测试要 import 哈希地址。
-- 改了 `crates/` 中 wasm 相关 crate：运行 `node scripts/build-wasm.mjs`，提交 `web/` 下更新的 `.wasm`。产物必须能在任何系统上逐字节复现（CI 用 `--check` 在三个系统上验证）：不要手工调用 `cargo` / `wasm-opt` 生成，内嵌的文本文件要在 `.gitattributes` 固定为 LF。
+- 改了 `crates/` 中 wasm 相关 crate：运行 `node scripts/build-wasm.mjs`，提交 `web/` 下更新的 `.wasm`。产物必须能在任何系统上逐字节复现（CI 在 Linux 上用 `--check` 与 Windows 上生成的产物比对）：不要手工调用 `cargo` / `wasm-opt` 生成，内嵌的文本文件要在 `.gitattributes` 固定为 LF。
 - `crates/joc-core` 与 `tests/unit/joc_wasm.mjs` 按参考实现**逐位**比对 SHA-256：不要改变浮点运算顺序。
 - 空间化立体声必须超前渲染后交给 MSE（不要改成 AudioWorklet 实时处理）：后台播放、无缝衔接与 AutoMix 都依赖 `<audio>`。
 - 服务端接口改动要同时改 `src/`（`handlers.rs`/`amp.rs`）与 `serverless/core.mjs`，`tests/unit/serverless.mjs` 覆盖后者。

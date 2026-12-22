@@ -9,8 +9,9 @@
 - ✨ Redesigned the album **region check** dialog: it leads with a summary, a status bar that doubles as progress, and a legend that filters the list; every region is listed once with account regions first; switching between main and all regions only looks up regions without a result, and a stopped or rate-limited check continues where it left off; results get more room on phones
 
 ### Changed
-- 🔧 The browser wasm can be rebuilt byte for byte on Windows and Linux and no longer contains local paths of the build machine: new `node scripts/build-wasm.mjs` (pinned Rust and binaryen; `--check` compares without writing), and CI rebuilds and compares on Linux, Windows and macOS
+- 🔧 The browser wasm can be rebuilt byte for byte on Windows and Linux and no longer contains local paths of the build machine: new `node scripts/build-wasm.mjs` (pinned Rust and binaryen; `--check` compares without writing), and CI rebuilds and compares on every push
 - ⚡ ALAC-to-FLAC transcoding uses the new shared encoder `crates/am-flac`: still lossless, with smaller output (about 14% on the test sample)
+- 📦 Prebuilt macOS binaries are no longer provided and CI no longer tests macOS: build with `cargo build --release`. `--auto-update` in older macOS builds reports a failed download and leaves the current file untouched
 
 ## v0.7.9 (2026-12-21)
 
