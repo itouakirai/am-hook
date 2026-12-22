@@ -11,11 +11,21 @@ const { openPage } = require('../support/app.cjs');
 
 const base = (process.argv[3] || process.env.AM_HOOK_URL || 'http://127.0.0.1:8888').replace(/\/$/, '');
 const shots = process.env.ARTIST_UI_SHOTS;
-// Header styles follow the catalog data, as on music.apple.com:
-// Taylor Swift (cn) has only a portrait, The Weeknd (us) a centeredFullscreenBackground, Billie Eilish (us) a motionArtistWide16x9 video
+// Header styles follow the catalog data, as on music.apple.com. Apple swaps artwork at any time, so the circular check
+// removes the wide artwork and video from Taylor Swift's (cn) data (portraitOnly); The Weeknd (us) a centeredFullscreenBackground, Billie Eilish (us) a motionArtistWide16x9 video
 const circularLink = 'https://music.apple.com/cn/artist/taylor-swift/159260351';
 const widePath = '/https://music.apple.com/us/artist/the-weeknd/479756766';
 const videoPath = '/https://music.apple.com/us/artist/billie-eilish/1065981054';
+/** 目录数据只留头像：去掉全屏背景、动态视频与 hero 的 vf 裁切 */
+const portraitOnly = (page) => page.route(/\/amp\/v1\/catalog\/cn\/artists\/159260351(\?|$)/, async (route) => {
+  const response = await route.fetch();
+  const json = await response.json();
+  const { attributes } = json.data[0];
+  delete attributes.editorialArtwork;
+  delete attributes.editorialVideo;
+  delete attributes.hero;
+  await route.fulfill({ response, json });
+});
 const loaded = () => !document.getElementById('name').classList.contains('skeleton');
 
 /** 曲库语言（i18n.js 的 ampLang）改为该地区提供的英文 */
@@ -36,6 +46,7 @@ const localPage = (kind) => new RegExp(`^/https://music\\.apple\\.com/[a-z]{2}/$
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       await page.addInitScript((lang) => localStorage.setItem('am-hook:lang', lang), scheme === 'light' ? 'zh' : 'en');
+      await portraitOnly(page);
       frame = await openPage(page, base + '/' + circularLink);
       await frame.waitForFunction(loaded, null, { timeout: 20000 });
 

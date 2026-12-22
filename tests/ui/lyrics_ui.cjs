@@ -145,7 +145,8 @@ const duetTtml = `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3
         assert.deepEqual(lyricRequests, ['/lyrics/123456789']);
         // AMLL line wrappers use hashed CSS-module class names; match their stable suffixes
         const lineSel = '.amll-lyric-player [class*="_lyricLineWrapper"]:not([class*="_bottomLineWrapper"])';
-        await page.locator(lineSel).first().waitFor();
+        // AMLL 逐行挂载，机器忙时第一行出现后其余行还没到；超时由下面的断言报告实际行数
+        await page.locator(lineSel).nth(2).waitFor({ timeout: 5000 }).catch(() => {});
         assert.equal(await page.locator(lineSel).count(), 3, 'three lyric lines');
         const activeLines = () => page.evaluate(sel => [...document.querySelectorAll(sel)]
           .filter(el => [el, ...el.querySelectorAll('*')].some(n => [...n.classList].some(c => c.endsWith('_active'))))

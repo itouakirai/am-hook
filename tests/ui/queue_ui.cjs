@@ -119,7 +119,12 @@ async function openContextForTrack(page, index) {
     assert.deepEqual(automixIcon, { circles: 2, paths: 0 }, 'AutoMix icon uses two overlapping circles');
 
     // 桌面抽屉贴右侧，播放条避让且不与抽屉重叠
-    await page.waitForTimeout(350);
+    // 等滑入与避让动画结束（机器忙时会超过标称时长）；超时由下面的断言报告实际位置
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#queue-panel').getBoundingClientRect();
+      const player = document.querySelector('#player').getBoundingClientRect();
+      return Math.abs(panel.right - document.documentElement.clientWidth) <= 1 && player.right <= panel.left + 1;
+    }, null, { timeout: 5000 }).catch(() => {});
     const panelBox = await page.locator('#queue-panel').boundingBox();
     const playerBox = await page.locator('#player').boundingBox();
     assert(panelBox.x + panelBox.width >= 1439 && panelBox.width >= 338, `drawer docked right: ${JSON.stringify(panelBox)}`);
