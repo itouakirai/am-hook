@@ -14,11 +14,11 @@ The binary is written to `target/release/am-hook` (`am-hook.exe` on Windows). Al
 
 | Asset (under `web/`) | Source | Rebuild |
 |---|---|---|
-| `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm`, `joc/joc.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm`, `crates/joc-wasm` (and the crates they use) | `rustup target add wasm32-unknown-unknown` and [binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` (or `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`), then `scripts/build-wasm.sh`. `hook.wasm`, `media.wasm` and `joc.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; AES and joc-core stay at `opt-level` 3 because they are hot paths). Commit only `wasm-opt`-optimized output |
+| `decrypt/hook.wasm`, `flac/flac.wasm`, `media/media.wasm`, `joc/joc.wasm`, `spatial/spatial.wasm` | `crates/am-wasm`, `crates/am-flac-wasm`, `crates/am-media-wasm`, `crates/joc-wasm`, `crates/spatial-wasm` (and the crates they use) | `rustup target add wasm32-unknown-unknown` and [binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` (or `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`), then `scripts/build-wasm.sh`. `hook.wasm`, `media.wasm`, `joc.wasm` and `spatial.wasm` use the `wasm` profile in `Cargo.toml` (size-optimized; AES, joc-core and the spatial renderer stay at `opt-level` 3 because they are hot paths). Commit only `wasm-opt`-optimized output |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <path-to-typescript-package>` |
 | `lyrics/amll-core.mjs`, `lyrics/amll.css` | `@applemusic-like-lyrics/core`, see [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules>` |
 | `joc/rosella/*.personalized_headphone` | Studio2F default + 20 SADIE II subjects converted to Rosella | Committed directly, see [joc/NOTICE.md](../web/joc/NOTICE.md) |
-| `joc/apple/*.appleir` | Apple Spatial `.ir` / `.aupreset` assets | `node scripts/pack-apple-ir.mjs <assets-dir> web/joc/apple` |
+| `joc/apple/*.appleir`, `spatial/scotty.bin` | Apple Spatial `.ir` / `.aupreset` assets and the Scotty steering tables | `node scripts/pack-apple-ir.mjs <assets-dir>` |
 
 The serverless build (`node scripts/build-static.mjs [dir] [--cloudflare]`) needs only Node and writes `dist/` from the same asset table.
 
@@ -53,6 +53,7 @@ Rust unit tests cover the browser media core (PlayReady and Widevine license dec
 | `serverless.mjs` | The serverless backend (Vercel and Cloudflare entries) and the `dist/` layout |
 | `alac_check.mjs` | ALAC check: escape-frame end verdicts (including the cases from issue #136), moof / init parsing, the prefetch key in multi-DRM playlists, bandwidth verdicts |
 | `joc_wasm.mjs`, `apple_spatial.mjs` | `web/joc/joc.wasm` against the same reference digests as `crates/joc-core`, all 20 HRTF fields, Rosella, and Apple Spatial (`General / Movie` packs, pose, layers, scene, reset, real-time factor) |
+| `spatial_stereo.mjs`, `player_spatial.cjs` | Spatialize Stereo: AAC encoder delay, fragments rendered out of order, track changes, bad input and real-time factor; when the player uses it, appending while rendering, the shared worker and cancelling |
 | `automix.cjs` | AutoMix planning from Apple's audio analysis: loudness curves, beats and vocals → overlap, gain and rate |
 | `agent_duet.mjs` | Duet sides of TTML lyrics (`duetSides`, matching AMLL line by line) |
 | `download_core.mjs` | ZIP / ZIP64, iTunes tags, file name templates, album name suffix, quality choice |
@@ -90,6 +91,7 @@ These serve `web/` through `tests/support/web.cjs` (the same `/assets/<path>` = 
 | `alac_recovery.cjs`, `alac_source_recovery.cjs` | ALAC end-tag repair |
 | `alac_check_ui.cjs` | Album page ALAC check: the two damaged frames of Shadows In The Night from issue #136, packaging date, first-15-seconds analysis, copied report, no `/key` request (wrapper-lite not needed) |
 | `region_check_ui.cjs` | Album region check: no request before Start, default scope vs "All regions", F.T.W's (all regions) full / partial (6/12, cn 3/12) / unavailable groups and region links, the missing-tracks hint and cached result on the cn page, Hendrix's regional releases (us / jp / de), the load-failure hint and search link for a withdrawn album (only F.T.W checks all regions: ~170 requests one at a time, about a minute; wrapper-lite not needed) |
+| `stereo_spatial_live.cjs` | Spatialize Stereo: ALAC and AAC-LC (FairPlay, Widevine) playback, seeking back and forth, preset switch, gapless seam, crossfade, turning it off |
 | `aac_lc_live.cjs` | A song without a master: AAC-LC variant, Widevine license, playback and seeking in server and local modes, download to `target/` |
 | `search_ui.cjs`, `album_ui.cjs`, `playlist_ui.cjs`, `artist_ui.cjs`, `browse_ui.cjs` | Search, album, playlist, artist and browse pages (need access to music.apple.com) |
 | `app_ui.cjs` | Single-page app: playback across navigation, queue, Back / Forward, lyrics |

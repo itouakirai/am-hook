@@ -1,0 +1,19 @@
+[package]
+name = "spatial-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Browser build of the stereo spatializer: ALAC / AAC-LC packets -> Apple headphone rendering -> FLAC frames for MSE"
+
+# 构建：scripts/build-wasm.sh -> web/spatial/spatial.wasm
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+joc-core = { path = "../joc-core" }
+am-flac = { path = "../am-flac" }
+am-alac = { path = "../am-alac" }
+alac = { path = "../../vendor/alac" }
+# AAC-LC 解码（MPL-2.0，纯 Rust）：不依赖 WebCodecs，局域网 http 页面与各浏览器结果一致
+symphonia-codec-aac = "0.6.1"
+symphonia-core = { version = "0.6.1", default-features = false }

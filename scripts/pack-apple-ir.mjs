@@ -2,15 +2,17 @@
 // 将 Apple 空间音频的原始 .ir / .aupreset 资产无损打包为按预设分拆的紧凑二进制包（APIR v1）：
 //   web/joc/apple/general.appleir
 //   web/joc/apple/movie.appleir
+// 以及立体声上混（Scotty，crates/joc-core/src/apple/scotty.rs）的参数与转向表：
+//   web/spatial/scotty.bin
 //
 // 优化手段全部 100% 逐位无损：
-//   1. 剥离运行时未使用的 bplist 三角剖分加速桶、球面权重与立体声 Scotty 资产；
+//   1. 剥离运行时未使用的 bplist 三角剖分加速桶、球面权重（立体声路径与多声道共用这些包，只有方位角不同）；
 //   2. 仅保留 7.1.4 多声道所需 preset 参数与 u16 三角网格索引；
 //   3. 自动检测左右方位角（az 与 360 - az）完全镜像对称的坐标对（HRIR_General 全部 1385 对精确匹配），
 //      只存半球并在加载时逐位还原；
 //   4. int16 脉冲响应系数按低字节 / 高字节拆分后再做原始 deflate（level 9），并附带 SHA-256 校验。
 //
-// 用法：node scripts/pack-apple-ir.mjs <含原始 .ir 与 .aupreset 的目录> [输出目录，默认 web/joc/apple]
+// 用法：node scripts/pack-apple-ir.mjs <含原始 .ir 与 .aupreset 的目录> [输出目录，默认 web/joc/apple] [scotty.bin 目录，默认 web/spatial]
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +20,7 @@ import zlib from 'node:zlib';
 
 const srcDir = process.argv[2];
 const outDir = process.argv[3] || path.join('web', 'joc', 'apple');
+const scottyDir = process.argv[4] || path.join('web', 'spatial');
 if (!srcDir) {
   console.error('Usage: node scripts/pack-apple-ir.mjs <assets-dir> [out-dir]');
   process.exit(1);
@@ -377,5 +380,48 @@ function buildPresetPack(presetName) {
   );
 }
 
+/**
+ * Scotty 包：'SCTY'、u32 版本 1，之后 raw deflate：全部 f32 按 4 个字节平面分开存放，依次为
+ * General、Movie 各 34 个参数与 6 个方位角（立体声预设，标签 1–6），再是前方与环绕转向表（各 91 × 81）
+ */
+function buildScottyPack() {
+  const values = [];
+  for (const cat of ['general', 'movie']) {
+    const data = parseBplist(fs.readFileSync(path.join(srcDir, `aufx-scty-appl-headphone-${cat}-stereo.aupreset`))).data;
+    if (data.length !== 12 + 34 * 8) throw new Error('Unsupported Scotty preset payload');
+    const params = new Array(34).fill(null);
+    for (let at = 12; at < data.length; at += 8) params[data.readUInt32BE(at)] = data.readFloatBE(at + 4);
+    if (params.some((v) => v === null)) throw new Error('Missing Scotty parameter');
+    values.push(...params);
+
+    // 立体声预设除方位角外须与多声道预设一致，渲染时才能共用 .appleir 包
+    const load = (kind) => parseBplist(fs.readFileSync(path.join(srcDir, `aumx-3dem-appl-headphone-${cat}-${kind}.aupreset`)));
+    const [stereo, multi] = [load('stereo'), load('multichannel')];
+    const strip = (preset) => JSON.stringify({
+      ...preset, name: '', AUSMChannelOverrides: preset.AUSMChannelOverrides.map((o) => ({ ...o, Azimuth: 0 })),
+    });
+    if (strip(stereo) !== strip(multi)) throw new Error(`Stereo preset ${cat} differs from multichannel in more than azimuth`);
+    for (let label = 1; label <= 6; label++) {
+      values.push(stereo.AUSMChannelOverrides.find((v) => v.ChannelLabel === label).Azimuth);
+    }
+  }
+  const tables = fs.readFileSync(path.join(srcDir, 'scotty-tables.bin'));
+  if (tables.length !== 8 + 7371 * 8 + 24 || tables.subarray(0, 8).toString('ascii') !== 'SCTYTB01') {
+    throw new Error('Invalid Scotty steering tables');
+  }
+  for (let i = 0; i < 7371 * 2; i++) values.push(tables.readFloatLE(8 + i * 4));
+
+  const bytes = new Uint8Array(Float32Array.from(values).buffer);
+  const planes = Buffer.alloc(bytes.length);
+  for (let i = 0; i < bytes.length; i++) planes[(i % 4) * values.length + (i >> 2)] = bytes[i];
+  const header = Buffer.from('SCTY\x01\0\0\0', 'latin1');
+  const pack = Buffer.concat([header, zlib.deflateRawSync(planes, { level: 9 })]);
+  fs.mkdirSync(scottyDir, { recursive: true });
+  const outPath = path.join(scottyDir, 'scotty.bin');
+  fs.writeFileSync(outPath, pack);
+  console.log(`${outPath}: ${(pack.length / 1024).toFixed(1)} KB (uncompressed ${(bytes.length / 1024).toFixed(1)} KB)`);
+}
+
 buildPresetPack('General');
 buildPresetPack('Movie');
+buildScottyPack();

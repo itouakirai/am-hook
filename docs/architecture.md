@@ -33,6 +33,7 @@ In the browser (`web/decrypt/decrypt.js`):
 3. Fragments under the prefetch key (`skd://itunes.apple.com/P000000000/s1/e1`, usually only the first one, sometimes more) use the AES-128-CBC prefetch key embedded in the wasm; once the playlist switches to the track key, the rest use the track key from `/key` (accepting both compact `aes128cbc` payloads and legacy x86_64 white-box templates converted to AES-128-CBC).
 4. Fragments are fetched with Range requests and decrypted in place by a Worker pool (one `hook.wasm` instance per Worker). The decryption code lives in `crates/am-mp4`.
 5. **Playback**: decrypted fragments feed MSE when the original codec is supported. If ALAC is unavailable but FLAC-in-MP4 is, the on-demand `flac.wasm` losslessly converts ALAC packets to FLAC frames and remuxes them into small fMP4 fragments. EC-3 uses MSE when supported, otherwise the on-demand pure-Rust FFmpeg-free E-AC-3 decoder inside `joc.wasm` (`ec3/decode-worker.js`) plays 5.1/7.1 PCM through Web Audio (no Atmos object rendering). With JOC object rendering on, `joc/decode-worker.js` feeds raw E-AC-3 packets straight into `joc.wasm` (`crates/joc-core`), which decodes E-AC-3, verifies protected EMDF, rebuilds the 16 JOC objects, and runs the selected renderer; with AudioWorklet available, fragments are only split into queued syncframes that are rendered frame by frame along the playback position reported by `joc/output-worklet.js` (only ~0.1 s ahead, so the spatial scene's head turns and walking are heard at once), and the audio goes from the Worker straight to the AudioWorklet over a MessagePort; otherwise each ~15 s fragment is rendered in batches that are scheduled as they arrive. A seek restarts the renderer 64 syncframes before the target (earlier frames of the fragment are skipped without decoding). Seeking jumps to the matching source fragment.
+   With Spatialize Stereo on, ALAC / AAC-LC fragments go to `spatial/render-worker.js` (`spatial.wasm`, `crates/spatial-wasm`), which decodes, resamples to 48 kHz, upmixes to 5.1 with Scotty, runs the Apple headphone renderer and encodes FLAC, appending to MSE while it renders, so background playback and gapless transitions on `<audio>` keep working. The renderer has about 60 ms of latency and several seconds of state; checkpoints and lookahead in `engine.rs` keep the output contiguous whatever order the fragments are rendered in.
 6. **Download**: 4 lanes fetch and decrypt concurrently and write each result at its original offset into an OPFS temporary file, which is then converted to a progressive MP4 like the reference downloader's `DefragmentMP4` (`M4A ` ftyp, `moov` before the media data) and handed to the browser to save. Without OPFS it falls back to in-memory Blobs.
 
 `hook.wasm` repairs identifiable ALAC end-tag damage after decryption (for example, song `1691044818`). The init segment's track and sample description identify complete uncompressed mono/stereo packets; a missing or damaged 3-bit `TYPE_END` is restored to `111` so decoders no longer drop the frame. The last 4 bytes of such packets were already overwritten when Apple packaged them ([AppleMusicDecrypt#136](https://github.com/WorldObservationLog/AppleMusicDecrypt/issues/136)): the original last sample is not in the file, and the repair cannot restore it. Sample lengths and Range offsets stay unchanged. For downloads, repair is off by default in Settings (keeping saved files byte-for-byte as Apple serves them; FFmpeg and others drop frames without an END tag) and can be enabled there; browser playback still repairs by default. "Check ALAC" lists the affected frames. Compressed packets, truncated PCM and packets without room for the tag are left untouched; FLAC transcoding keeps its fallback that can append a missing tag byte.
@@ -72,6 +73,7 @@ Paths under `web/` are served at `/assets/<same path>`, so a URL in the browser'
 | ALAC end-tag repair and ALAC check | `alac-check.mjs`, `views/alac-check-dialog.mjs`, `flac/` | `crates/am-alac`, `crates/am-flac-wasm` (`analysis.rs`) |
 | Album region check | `views/region-check-dialog.mjs` (opened from `views/album.mjs`) | only `/amp/v1/catalog` (`src/amp.rs`, `serverless/core.mjs`) |
 | ALAC-to-FLAC and EC-3 PCM fallbacks | `flac/`, `ec3/`, engines in `player/player.js` | `crates/am-flac-wasm`, `crates/joc-core` (`eac3_dec`) |
+| Spatialize Stereo (ALAC / AAC-LC) | `spatial/`, `media/fmp4.js`, `SpatialTranscoder` in `player/player.js` | `crates/spatial-wasm` (fragment timeline in `engine.rs`), `crates/joc-core` (`apple/scotty.rs`, `apple/stereo.rs`), `crates/am-flac` |
 | Dolby Atmos object rendering (JOC) | `joc/` (worker, worklet, scene, Galaxy Buds head tracking `galaxy-buds.mjs`, Rosella Studio2F + 20 SADIE II PHRTF presets `rosella/*.personalized_headphone`, and Apple preset packs `apple/*.appleir`), `JocEngine` / `JocLiveEngine` in `player/player.js` | `crates/joc-core`, `crates/joc-wasm` |
 | AutoMix and crossfades | `player/automix.js` (planning), `Mixer` / `Voice` in `player/player.js` | — |
 | Music videos | `mv/` (playlists, engine, captions), `views/mv.mjs`, `media/` | `src/handlers.rs` (`/parse/mv*`, `/mv/*`), `crates/am-media` (PlayReady, CENC/CBCS, mux, defrag, captions) |
@@ -123,8 +125,9 @@ web/                   Browser app: embedded into the binary, served at /assets/
                        automix.js: AutoMix transition planning
   decrypt/             Song decryption: decrypt.js (m3u8 parsing, Worker pool, templates, download, OPFS), hook-worker.js, hook.wasm
   media/               media-worker.js + media.wasm: PlayReady / Widevine, CENC/CBCS, muxing and defrag
-                       (MVs, stations, AAC-LC songs, song downloads)
+                       (MVs, stations, AAC-LC songs, song downloads); fmp4.js: audio fMP4 parsing and muxing shared by the flac/ and spatial/ workers
   flac/                ALAC-to-FLAC transcoding worker, flac.wasm, the FLAC init segment
+  spatial/             Spatialize Stereo: render worker, spatial.wasm, scotty.bin (upmix parameters and steering tables)
   ec3/                 EC-3 PCM fallback: decode worker (reuses pure-Rust E-AC-3 decoder in joc.wasm)
   joc/                 Dolby Atmos objects (JOC): decode worker, joc.wasm, AudioWorklet output, spatial scene, rosella/ (Studio2F + 20 SADIE II PHRTFs), apple/ (Apple Spatial preset packs)
   mv/                  MV playlists and track choice (hls.mjs), playback and download (engine.mjs), CEA-608 and WebVTT captions (webvtt.mjs),
@@ -140,12 +143,14 @@ web/                   Browser app: embedded into the binary, served at /assets/
 crates/
   am-mp4/              ISOBMFF parsing, box patching, FairPlay white-box key extraction and AES-128-CBC sample decryption; embeds the prefetch key
   am-alac/             Conservative ALAC end-tag repair
+  am-flac/             FLAC frame encoder (shared by am-flac-wasm and spatial-wasm)
   am-wasm/             Browser C ABI of am-mp4 (-> web/decrypt/hook.wasm)
-  am-flac-wasm/        ALAC decoder and FLAC frame writer; PCM analysis for the ALAC check (-> web/flac/flac.wasm)
+  am-flac-wasm/        Lossless ALAC-to-FLAC transcoding; PCM analysis for the ALAC check (-> web/flac/flac.wasm)
   am-media/            Browser media core: PlayReady, Widevine, CENC/CBCS, caption repair, MP4 muxing and defrag
   am-media-wasm/       Browser C ABI of am-media (-> web/media/media.wasm)
-  joc-core/            FFmpeg-free E-AC-3 decoder, protected EMDF, JOC object reconstruction, Speaker 2.0, Dolby Rosella and Apple Spatial headphone rendering
+  joc-core/            FFmpeg-free E-AC-3 decoder, protected EMDF, JOC object reconstruction, Speaker 2.0, Dolby Rosella and Apple Spatial headphone rendering (including the Scotty stereo upmix)
   joc-wasm/            Browser C ABI of joc-core (-> web/joc/joc.wasm)
+  spatial-wasm/        Spatialize Stereo: ALAC / AAC-LC decoding, resampling, fragment timeline and C ABI (-> web/spatial/spatial.wasm)
 serverless/            Serverless backend: core.mjs (counterpart of amp.rs and handlers.rs), cloudflare.mjs (Worker entry)
 api/handler.mjs        Vercel Edge Function entry (the directory name is fixed by Vercel)
 vendor/                Third-party sources of generated web files: alac (ALAC decoder), amll (lyrics player bundle), cea608 (hls.js parser)

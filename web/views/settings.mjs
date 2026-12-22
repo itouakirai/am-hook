@@ -893,7 +893,11 @@ export function mount({ root, signal, onLangChange, toast }) {
       href: 'https://www.york.ac.uk/sadie-project/database.html', target: '_blank', rel: 'noopener noreferrer', textContent: t('set.jocDatasetLink'),
     }));
 
-    // Apple 空间音频耳机预设（General / Movie，仅 Apple 模式显示）
+    // 空间化立体声（ALAC / 立体声 AAC），与全景声的渲染方式无关
+    const [stereo, syncStereo] = radios(t('set.stereoSpatial'), [['off', t('set.joc.off')], ['on', t('set.stereoSpatial.on')]], (v) => setJoc({ stereo: v === 'on' }));
+    playControls.push(({ joc }) => syncStereo(joc.stereo ? 'on' : 'off'));
+
+    // Apple 空间音频耳机预设（General / Movie，Apple 模式或开启空间化立体声时显示）
     const applePreset = el('select', { className: 'set-select' },
       ...OPTIONS.joc.applePreset.map((name) => el('option', { value: name, textContent: name })));
     applePreset.setAttribute('aria-label', t('set.jocApplePreset'));
@@ -909,12 +913,12 @@ export function mount({ root, signal, onLangChange, toast }) {
       applePreset.value = joc.applePreset;
       rosellaProfileRow.hidden = joc.mode !== 'rosella';
       rosellaModelRow.hidden = joc.mode !== 'rosella';
-      applePresetRow.hidden = joc.mode !== 'apple';
+      applePresetRow.hidden = joc.mode !== 'apple' && !joc.stereo;
       gainRow.hidden = joc.mode === 'off';
     });
     const spatialSection = section('spatial', 'set.spatialSection',
       spatialRow, row(t('set.joc'), t('set.jocModeDesc'), mode, { wide: true }),
-      rosellaProfileRow, rosellaModelRow, applePresetRow, gainRow);
+      rosellaProfileRow, rosellaModelRow, row(t('set.stereoSpatial'), t('set.stereoSpatialDesc'), stereo), applePresetRow, gainRow);
 
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿
     const volume = section('volume', 'set.volume',

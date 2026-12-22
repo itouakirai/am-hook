@@ -14,11 +14,11 @@ cargo build --release
 
 | 产物（`web/` 下） | 源码 | 重新生成 |
 |---|---|---|
-| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm` 与 `joc.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；AES 与 joc-core 是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
+| `decrypt/hook.wasm`、`flac/flac.wasm`、`media/media.wasm`、`joc/joc.wasm`、`spatial/spatial.wasm` | `crates/am-wasm`、`crates/am-flac-wasm`、`crates/am-media-wasm`、`crates/joc-wasm`、`crates/spatial-wasm`（及它们用到的 crate） | `rustup target add wasm32-unknown-unknown`，并安装 [binaryen](https://github.com/WebAssembly/binaryen) 的 `wasm-opt`（或 `WASM_OPT="npx -y -p binaryen@123.0.0 wasm-opt"`），然后运行 `scripts/build-wasm.sh`。`hook.wasm`、`media.wasm`、`joc.wasm` 与 `spatial.wasm` 使用 `Cargo.toml` 中的 `wasm` profile（按体积优化；AES、joc-core 与空间渲染是热点，保持 `opt-level` 3）。只提交经过 `wasm-opt` 优化的产物 |
 | `mv/cea608.mjs` | `vendor/cea608` | `node scripts/build-cea608.cjs <typescript 包路径>` |
 | `lyrics/amll-core.mjs`、`lyrics/amll.css` | `@applemusic-like-lyrics/core`，见 [vendor/amll](../vendor/amll/README.md) | `node scripts/build-amll.cjs <node_modules 路径>` |
 | `joc/rosella/*.personalized_headphone` | Studio2F 默认调校 + 转为 Rosella 格式的 20 套 SADIE II 受试者 | 直接提交，见 [joc/NOTICE.md](../web/joc/NOTICE.md) |
-| `joc/apple/*.appleir` | Apple 空间音频 `.ir` / `.aupreset` 预设资源 | `node scripts/pack-apple-ir.mjs <资源目录> web/joc/apple` |
+| `joc/apple/*.appleir`、`spatial/scotty.bin` | Apple 空间音频 `.ir` / `.aupreset` 预设资源与 Scotty 转向表 | `node scripts/pack-apple-ir.mjs <资源目录>` |
 
 serverless 构建（`node scripts/build-static.mjs [目录] [--cloudflare]`）只需要 Node，按同一张资源表生成 `dist/`。
 
@@ -53,6 +53,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `serverless.mjs` | serverless 后端（Vercel 与 Cloudflare 入口）与 `dist/` 的生成 |
 | `alac_check.mjs` | ALAC 检测：原样帧末尾的判定（含 issue #136 中的实例）、moof / init 解析、多 DRM 清单中的预取密钥、频宽结论 |
 | `joc_wasm.mjs`、`apple_spatial.mjs` | `web/joc/joc.wasm` 与 `crates/joc-core` 相同的参考摘要、20 组 HRTF、Rosella 与 Apple 空间音频（General / Movie 预设包、朝向、声层、场景、reset、实时倍率） |
+| `spatial_stereo.mjs`、`player_spatial.cjs` | 空间化立体声：AAC 编码器预热、分段乱序渲染的衔接、跨曲目、错误输入与实时倍率；播放器何时启用、边渲染边追加、共用 Worker 与取消 |
 | `automix.cjs` | 按 Apple 音频分析规划 AutoMix：响度曲线、拍点与人声 → 重叠区间、增益与变速 |
 | `agent_duet.mjs` | TTML 歌词的对唱侧（`duetSides`，与 AMLL 逐行一致） |
 | `download_core.mjs` | ZIP / ZIP64、iTunes 标签、文件名模板与专辑名后缀、音质选择 |
@@ -90,6 +91,7 @@ Rust 单元测试覆盖浏览器媒体核心（PlayReady 与 Widevine license �
 | `alac_recovery.cjs`、`alac_source_recovery.cjs` | ALAC 包尾修复 |
 | `alac_check_ui.cjs` | 专辑页 ALAC 检测：issue #136 中 Shadows In The Night 的两个缺陷帧、打包日期、前 15 秒分析、复制报告，且不请求 `/key`（不需要 wrapper-lite） |
 | `region_check_ui.cjs` | 专辑区域检测：打开后不请求、默认范围与「所有地区」、F.T.W（所有地区）的完整 / 部分（6/12、cn 3/12）/ 不可用分组与地区链接、cn 页的曲目不全提示与缓存结果、Hendrix 的地区版本（us / jp / de）、已下架专辑的加载失败提示与搜索链接（只有 F.T.W 查所有地区，约 170 个请求依次进行、约 1 分钟；不需要 wrapper-lite） |
+| `stereo_spatial_live.cjs` | 空间化立体声：ALAC 与 AAC-LC（FairPlay、Widevine）播放、来回拖动、切换预设、无缝衔接、交叉淡化、关闭后回到原来的方式 |
 | `aac_lc_live.cjs` | 没有 master 的歌曲：AAC-LC 变体、Widevine license、服务端与本地模式下的播放与跳转、下载到 `target/` |
 | `search_ui.cjs`、`album_ui.cjs`、`playlist_ui.cjs`、`artist_ui.cjs`、`browse_ui.cjs` | 搜索、专辑、歌单、艺人与浏览页（需能访问 music.apple.com） |
 | `app_ui.cjs` | 单页应用：跳转后继续播放、队列、前进 / 后退、歌词 |

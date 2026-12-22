@@ -12,8 +12,8 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 | 目录 | 内容 |
 |---|---|
 | `src/` | 服务端：`lib.rs` 路由 → `handlers.rs`（页面外壳、wrapper-lite 转发）/ `amp.rs`（曲库代理、电台）/ `assets.rs`（内嵌前端） |
-| `web/` | 浏览器应用，按功能分目录：`player/` `decrypt/` `media/` `flac/` `ec3/` `joc/` `mv/` `download/` `lyrics/` `views/`，根目录是外壳与全局服务 |
-| `crates/` | wasm 与媒体核心：`am-mp4`/`am-wasm`（FairPlay AES-128-CBC 解密与白盒密钥提取）、`am-media`(-wasm)（PlayReady/Widevine/CENC/defrag）、`am-alac`、`am-flac-wasm`、`joc-core`/`joc-wasm` |
+| `web/` | 浏览器应用，按功能分目录：`player/` `decrypt/` `media/` `flac/` `spatial/` `ec3/` `joc/` `mv/` `download/` `lyrics/` `views/`，根目录是外壳与全局服务 |
+| `crates/` | wasm 与媒体核心：`am-mp4`/`am-wasm`（FairPlay AES-128-CBC 解密与白盒密钥提取）、`am-media`(-wasm)（PlayReady/Widevine/CENC/defrag）、`am-alac`、`am-flac`（FLAC 编码）、`am-flac-wasm`、`joc-core`/`joc-wasm`、`spatial-wasm`（空间化立体声） |
 | `serverless/` `api/` | serverless 后端，`core.mjs` 是 `amp.rs` + `handlers.rs` 的 JS 对应实现 |
 | `tests/` | `*.rs`（cargo）、`unit/`（Node，CI）、`ui/`（Playwright 离线）、`live/`（需真实环境）、`support/`、`run.mjs` |
 | `vendor/` `scripts/` | 生成 `web/` 文件的第三方源码与构建脚本 |
@@ -34,6 +34,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 | 没有 master 的歌（AAC-LC） | `wrapper.js` 的 `songMaster` → `media/` → `crates/am-media/src/widevine.rs` |
 | ALAC 帧尾、ALAC 检测 | `crates/am-alac`、`web/alac-check.mjs`、`views/alac-check-dialog.mjs`、`crates/am-flac-wasm/src/analysis.rs` |
 | 全景声 / JOC / 双耳 | `web/joc/`、`player.js` 的 `JocEngine`/`JocLiveEngine`；DSP 在 `crates/joc-core`；头部跟踪 `joc/galaxy-buds.mjs`（协议、回正）与 `joc/scene.mjs` 的 `trackingSession` |
+| 空间化立体声（ALAC / AAC-LC 的耳机空间音频，播放方式 `spatial`） | 何时启用 `player.js` 的 `canSpatialize`/`itemModes`；Worker `web/spatial/render-worker.js`；分段衔接、拖动、跨曲目 `crates/spatial-wasm/src/engine.rs`；上混 `crates/joc-core/src/apple/scotty.rs` |
 | AutoMix / 交叉淡化 | 规划 `web/player/automix.js`（纯函数，`tests/unit/automix.cjs`），执行 `player.js` 的 `Mixer`/`Voice` |
 | MV 播放 / 下载 / 字幕 | `web/mv/engine.mjs`、`mv/hls.mjs`、`mv/captions.mjs`；Worker `media/`；Rust `crates/am-media`；服务端 `/parse/mv*` |
 | 电台 / 广播 | `web/station.mjs`（token、license 格式）、`mv/radio.mjs`（HLS）、`views/station.mjs`；服务端 `amp.rs` 的 `station_*` |
@@ -50,7 +51,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
 | serverless 部署行为不同 | `serverless/core.mjs`、`vercel.json` 的 rewrites、`scripts/build-static.mjs` |
 
 `player.js` 是一个 IIFE（约 3900 行），按 `^  class ` 搜索 `web/player/player.js` 看结构：
-`FlacTranscoder` `Ec3Decoder` `JocDecoder`（解码 Worker 的包装）→ `PcmEngine` → `JocEngine` → `JocLiveEngine`，
+`FlacTranscoder` `SpatialTranscoder` `Ec3Decoder` `JocDecoder`（解码 Worker 的包装）→ `PcmEngine` → `JocEngine` → `JocLiveEngine`，
 `MseEngine`，`AudioClock` `Voice` `Mixer`（过渡），`AmPlayer`（队列、播放条界面，约占后一半）。
 
 ## 必须遵守
@@ -63,6 +64,7 @@ Apple Music 网页播放器与下载器：Rust 小服务端（或一个 serverle
   同一模块经两个地址（哈希与原地址）加载会得到两个实例：页面里的测试要 import 哈希地址。
 - 改了 `crates/` 中 wasm 相关 crate：运行 `scripts/build-wasm.sh`（需要 `wasm-opt`），提交 `web/` 下更新的 `.wasm`。
 - `crates/joc-core` 与 `tests/unit/joc_wasm.mjs` 按参考实现**逐位**比对 SHA-256：不要改变浮点运算顺序。
+- 空间化立体声必须超前渲染后交给 MSE（不要改成 AudioWorklet 实时处理）：后台播放、无缝衔接与 AutoMix 都依赖 `<audio>`。
 - 服务端接口改动要同时改 `src/`（`handlers.rs`/`amp.rs`）与 `serverless/core.mjs`，`tests/unit/serverless.mjs` 覆盖后者。
 - 所有响应带 CSP（`src/security.rs`：`script-src 'self' 'wasm-unsafe-eval'`）：不能用内联脚本、`on*=` 属性、`eval`/`new Function`
   或外站脚本。改响应头要同时改 `security.rs`、`serverless/core.mjs` 的 `SECURITY_HEADERS` 与 `vercel.json`（测试比对三处）。

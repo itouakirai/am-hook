@@ -1,0 +1,5 @@
+[package]
+name = "am-flac"
+version = "0.1.0"
+edition = "2021"
+description = "Small FLAC frame encoder (fixed predictors, partitioned Rice) for in-browser fMP4 playback"

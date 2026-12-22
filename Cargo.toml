@@ -35,7 +35,7 @@ brotli = "9"
 tokio = { version = "1", features = ["test-util"] }
 
 [workspace]
-members = [".", "crates/am-alac", "crates/am-mp4", "crates/am-wasm", "crates/am-flac-wasm", "crates/am-media", "crates/am-media-wasm", "crates/joc-core", "crates/joc-wasm"]
+members = [".", "crates/am-alac", "crates/am-flac", "crates/am-mp4", "crates/am-wasm", "crates/am-flac-wasm", "crates/am-media", "crates/am-media-wasm", "crates/joc-core", "crates/joc-wasm", "crates/spatial-wasm"]
 
 # 解密是热点，debug 构建下也优化 AES，否则测试与本地调试会很慢
 [profile.dev.package.aes]
@@ -47,6 +47,13 @@ opt-level = 3
 
 # JOC 对象渲染（crates/joc-core）的 DSP 同样是热点，测试要跑完整的双耳渲染
 [profile.dev.package.joc-core]
+opt-level = 3
+
+# 立体声空间音频（crates/spatial-wasm）的测试同样要渲染整段音频
+[profile.dev.package.spatial-wasm]
+opt-level = 3
+
+[profile.dev.package.am-flac]
 opt-level = 3
 
 [profile.release]
@@ -68,4 +75,23 @@ opt-level = 3
 opt-level = 3
 
 [profile.wasm.package.joc-wasm]
+opt-level = 3
+
+# 立体声空间音频：渲染须远快于实时，与它有关的都按速度优化
+[profile.wasm.package.spatial-wasm]
+opt-level = 3
+
+[profile.wasm.package.am-flac]
+opt-level = 3
+
+[profile.wasm.package.alac]
+opt-level = 3
+
+[profile.wasm.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.wasm.package.symphonia-common]
+opt-level = 3
+
+[profile.wasm.package.symphonia-core]
 opt-level = 3

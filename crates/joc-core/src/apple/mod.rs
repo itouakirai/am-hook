@@ -15,6 +15,8 @@ pub mod oam;
 pub mod oar;
 pub mod pack;
 pub mod panning;
+pub mod scotty;
+pub mod stereo;
 
 use std::f32::consts::PI as PI_F32;
 
@@ -25,6 +27,7 @@ use headphone::HeadphoneSpatialRenderer;
 use oam::inspect_object_payload;
 use oar::{reorder_planar, SpeakerPcmRenderer, RENDER_BLOCK_SAMPLES};
 use pack::ApplePack;
+use panning::ATMOS_714_LABELS;
 
 const CHANNELS_714: usize = 12;
 const CHUNK_FRAMES: usize = 512;
@@ -59,9 +62,9 @@ impl AppleRuntime {
     pub fn open(pack_bytes: &[u8]) -> Result<Self> {
         let pack = ApplePack::load(pack_bytes)?;
         let dynamics = HeadphoneDynamicsPipeline48::new(&pack.metadata)?;
-        let renderer = HeadphoneSpatialRenderer::new(pack)?;
+        let renderer = HeadphoneSpatialRenderer::new(pack, ATMOS_714_LABELS)?;
         let oar = SpeakerPcmRenderer::new_atmos_714()?;
-        let latency = HeadphoneSpatialRenderer::latency_frames() + dynamics.latency_frames();
+        let latency = HeadphoneSpatialRenderer::<CHANNELS_714>::latency_frames() + dynamics.latency_frames();
         Ok(Self {
             oar,
             renderer,
@@ -89,7 +92,7 @@ impl AppleRuntime {
     }
 
     pub fn latency_frames(&self) -> usize {
-        HeadphoneSpatialRenderer::latency_frames() + self.dynamics.latency_frames()
+        HeadphoneSpatialRenderer::<CHANNELS_714>::latency_frames() + self.dynamics.latency_frames()
     }
 
     pub fn pose(&self) -> [f32; 3] {

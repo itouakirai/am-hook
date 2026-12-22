@@ -1,4 +1,5 @@
-//! Apple 耳机空间音频渲染器（Atmos 7.1.4 移动头部跟踪路径）。
+//! Apple 耳机空间音频渲染器，声道数为泛型：Atmos 为 7.1.4（12 路，移动头部跟踪），
+//! 立体声经 Scotty 上混后为 5.1（6 路，见 `stereo.rs`）。
 //!
 //! 性能优化要点（数学上与原 PR #18 管线严格等价）：
 //! - 128 样本块级处理，每通道仅执行 1 次 256 点实数 FFT（替代原每通道 4 次复数 FFT）；
@@ -15,10 +16,8 @@ use super::dsp::{
     SAMPLE_RATE,
 };
 use super::pack::{AppleBinauralIrDataset, ApplePack};
-use super::panning::ATMOS_714_LABELS;
 use crate::{fail, ErrorKind, Result};
 
-const MAX_CHANNELS: usize = 12;
 const BLOCK: usize = 128;
 const DELAY_CHUNK: usize = 512;
 const FFT_SIZE: usize = 2 * BLOCK; // 256
@@ -116,16 +115,16 @@ impl DirectFilterState {
     }
 }
 
-pub struct HeadphoneSpatialRenderer {
+pub struct HeadphoneSpatialRenderer<const N: usize = 12> {
     fft: RealFft,
     layer_mask: u32,
     layer_gains: [f32; 3],
-    is_lfe: [bool; MAX_CHANNELS],
-    lfe_lowpass: [Biquad; MAX_CHANNELS],
+    is_lfe: [bool; N],
+    lfe_lowpass: [Biquad; N],
 
     // 128 样本块级输入与分声层输出缓冲（维持 exact 128 样本算法延迟）
     block_pos: usize,
-    in_buf: [[f32; BLOCK]; MAX_CHANNELS],
+    in_buf: [[f32; BLOCK]; N],
     direct_out_l: [f32; BLOCK],
     direct_out_r: [f32; BLOCK],
     early_out_l: [f32; BLOCK],
@@ -155,32 +154,32 @@ pub struct HeadphoneSpatialRenderer {
     direct_ch_out: Vec<[f32; BLOCK]>,
     direct_ch_frame: Vec<f32>,
     direct_mix_buf: [f32; DELAY_CHUNK],
-    direct_gain: [f32; MAX_CHANNELS],
+    direct_gain: [f32; N],
     direct_padding: usize,
 
     // 早反射 BRIR：最近邻格点懒加载缓存 + 频域合并
     brir_nearest: bool,
-    early_gain: [f32; MAX_CHANNELS],
+    early_gain: [f32; N],
     room_padding: usize,
     early_window: Vec<f32>,
     brir_cache: Vec<Option<BrirRecordSpectra>>,
-    curr_brir_rec: [usize; MAX_CHANNELS],
-    pending_brir_rec: [Option<usize>; MAX_CHANNELS],
+    curr_brir_rec: [usize; N],
+    pending_brir_rec: [Option<usize>; N],
     early_overlap_l: [f32; BLOCK],
     early_overlap_r: [f32; BLOCK],
     /// 非最近邻自定义 BRIR 回退路径
     fallback_early_filters: Vec<DirectFilterState>,
 
     // 后期混响（跳过 LFE）
-    late_send: [f32; MAX_CHANNELS],
+    late_send: [f32; N],
     late_decorrelation: Vec<AppleRoomDecorrelation>,
     late_convolver: StereoStaticConvolver,
 
     // 数据集与姿态状态
     moving_hrir: AppleBinauralIrDataset,
     moving_brir: AppleBinauralIrDataset,
-    base_directions: [[f32; 2]; MAX_CHANNELS],
-    last_directions: [[f32; 2]; MAX_CHANNELS],
+    base_directions: [[f32; 2]; N],
+    last_directions: [[f32; 2]; N],
     pending_rotation: Option<ListenerRotation>,
     refresh_directions: bool,
     tail: usize,
@@ -205,13 +204,13 @@ pub struct HeadphoneSpatialRenderer {
     time_out: [f32; FFT_SIZE],
 }
 
-impl HeadphoneSpatialRenderer {
-    pub fn new(pack: ApplePack) -> Result<Self> {
+impl<const N: usize> HeadphoneSpatialRenderer<N> {
+    /// `labels` 为各输入声道的 CoreAudio 声道标签，方位与增益取自预设中同标签的条目。
+    pub fn new(pack: ApplePack, labels: [u32; N]) -> Result<Self> {
         let meta = &pack.metadata;
-        let labels = ATMOS_714_LABELS;
-        let is_lfe: [bool; MAX_CHANNELS] = labels.map(|l| l == 4 || l == 37);
+        let is_lfe: [bool; N] = labels.map(|l| l == 4 || l == 37);
         let lfe_template = Biquad::lfe_lowpass(meta.lfe_lowpass_hz, SAMPLE_RATE)?;
-        let lfe_lowpass = [lfe_template; MAX_CHANNELS];
+        let lfe_lowpass = [lfe_template; N];
 
         let room_windows = AppleRoomWindows::fallback(
             pack.brir.filter_length(),
@@ -250,16 +249,16 @@ impl HeadphoneSpatialRenderer {
         shared_direct_delay_r.set_target(0.0)?;
         shared_direct_delay_r.set_smoothing(0.9996667504310608)?;
 
-        let mut direct_filters = Vec::with_capacity(2 * MAX_CHANNELS);
-        let mut fallback_early_filters = Vec::with_capacity(if brir_nearest { 0 } else { 2 * MAX_CHANNELS });
-        let mut direct_delays = Vec::with_capacity(if hrir_baked_delay { 0 } else { 2 * MAX_CHANNELS });
-        let mut late_decorrelation = Vec::with_capacity(MAX_CHANNELS);
-        let mut base_directions = [[0.0f32; 2]; MAX_CHANNELS];
-        let mut last_directions = [[0.0f32; 2]; MAX_CHANNELS];
-        let mut direct_gain = [0.0f32; MAX_CHANNELS];
-        let mut early_gain = [0.0f32; MAX_CHANNELS];
-        let mut late_send = [0.0f32; MAX_CHANNELS];
-        let mut curr_brir_rec = [0usize; MAX_CHANNELS];
+        let mut direct_filters = Vec::with_capacity(2 * N);
+        let mut fallback_early_filters = Vec::with_capacity(if brir_nearest { 0 } else { 2 * N });
+        let mut direct_delays = Vec::with_capacity(if hrir_baked_delay { 0 } else { 2 * N });
+        let mut late_decorrelation = Vec::with_capacity(N);
+        let mut base_directions = [[0.0f32; 2]; N];
+        let mut last_directions = [[0.0f32; 2]; N];
+        let mut direct_gain = [0.0f32; N];
+        let mut early_gain = [0.0f32; N];
+        let mut late_send = [0.0f32; N];
+        let mut curr_brir_rec = [0usize; N];
         let mut brir_cache: Vec<Option<BrirRecordSpectra>> =
             if brir_nearest { (0..pack.brir.coord_count()).map(|_| None).collect() } else { Vec::new() };
         let mut pad_buf = [0.0f32; BLOCK];
@@ -267,7 +266,7 @@ impl HeadphoneSpatialRenderer {
         let mut brir_buf_r = vec![0.0f32; pack.brir.filter_length()];
         let mut padded_taps = vec![0.0f32; early_len.max(direct_len)];
 
-        for c in 0..MAX_CHANNELS {
+        for c in 0..N {
             let channel = labels[c];
             let lfe = is_lfe[c];
             late_decorrelation.push(AppleRoomDecorrelation::new(0, c, meta.decorrelate));
@@ -363,7 +362,7 @@ impl HeadphoneSpatialRenderer {
                 .max(direct_taps_l.len() + max_delay_cap + 10);
         }
 
-        let hist_total = MAX_CHANNELS * ring_len * HALF;
+        let hist_total = N * ring_len * HALF;
         let hrir_len = pack.hrir.filter_length();
         let brir_len = pack.brir.filter_length();
 
@@ -374,7 +373,7 @@ impl HeadphoneSpatialRenderer {
             is_lfe,
             lfe_lowpass,
             block_pos: 0,
-            in_buf: [[0.0; BLOCK]; MAX_CHANNELS],
+            in_buf: [[0.0; BLOCK]; N],
             direct_out_l: [0.0; BLOCK],
             direct_out_r: [0.0; BLOCK],
             early_out_l: [0.0; BLOCK],
@@ -395,8 +394,8 @@ impl HeadphoneSpatialRenderer {
             direct_overlap_r: [0.0; BLOCK],
             shared_direct_delay_l,
             shared_direct_delay_r,
-            direct_ch_out: if hrir_baked_delay { Vec::new() } else { vec![[0.0; BLOCK]; 2 * MAX_CHANNELS] },
-            direct_ch_frame: if hrir_baked_delay { Vec::new() } else { vec![0.0; 2 * MAX_CHANNELS * DELAY_CHUNK] },
+            direct_ch_out: if hrir_baked_delay { Vec::new() } else { vec![[0.0; BLOCK]; 2 * N] },
+            direct_ch_frame: if hrir_baked_delay { Vec::new() } else { vec![0.0; 2 * N * DELAY_CHUNK] },
             direct_mix_buf: [0.0; DELAY_CHUNK],
             direct_gain,
             direct_padding: alignment.direct_padding,
@@ -406,7 +405,7 @@ impl HeadphoneSpatialRenderer {
             early_window,
             brir_cache,
             curr_brir_rec,
-            pending_brir_rec: [None; MAX_CHANNELS],
+            pending_brir_rec: [None; N],
             early_overlap_l: [0.0; BLOCK],
             early_overlap_r: [0.0; BLOCK],
             fallback_early_filters,
@@ -506,7 +505,7 @@ impl HeadphoneSpatialRenderer {
         let brir_len = self.brir_buf_l.len();
         let ep_total = self.room_padding + brir_len;
 
-        for c in 0..MAX_CHANNELS {
+        for c in 0..N {
             if self.is_lfe[c] {
                 continue;
             }
@@ -809,7 +808,7 @@ impl HeadphoneSpatialRenderer {
 
         // 1. 后期混响发送（跳过 LFE）+ 每通道 1 次 256 点实数前向 FFT
         let mut send_block = [0.0f32; BLOCK];
-        for c in 0..MAX_CHANNELS {
+        for c in 0..N {
             let lfe = self.is_lfe[c];
             if !lfe {
                 let send_gain = self.late_send[c];
@@ -848,7 +847,7 @@ impl HeadphoneSpatialRenderer {
             self.acc_r_re.fill(0.0);
             self.acc_r_im.fill(0.0);
             let mut any_pending = false;
-            for c in 0..MAX_CHANNELS {
+            for c in 0..N {
                 if self.is_lfe[c] {
                     continue;
                 }
@@ -915,7 +914,7 @@ impl HeadphoneSpatialRenderer {
                 self.delta_r_re.fill(0.0);
                 self.delta_r_im.fill(0.0);
 
-                for c in 0..MAX_CHANNELS {
+                for c in 0..N {
                     if self.is_lfe[c] {
                         continue;
                     }
@@ -994,7 +993,7 @@ impl HeadphoneSpatialRenderer {
             self.shared_direct_delay_l.process_in_place(&mut self.direct_out_l);
             self.shared_direct_delay_r.process_in_place(&mut self.direct_out_r);
 
-            for c in 0..MAX_CHANNELS {
+            for c in 0..N {
                 if !self.is_lfe[c] {
                     continue;
                 }
@@ -1022,7 +1021,7 @@ impl HeadphoneSpatialRenderer {
             }
         } else {
             // 动态分数延迟预设（movie.appleir）：保留每声道输出，待块外统一执行延迟线以保持精确子块时序
-            for c in 0..MAX_CHANNELS {
+            for c in 0..N {
                 let h_base = c * ch_stride;
                 let h_re = &self.hist_re[h_base..h_base + ch_stride];
                 let h_im = &self.hist_im[h_base..h_base + ch_stride];
@@ -1076,7 +1075,7 @@ impl HeadphoneSpatialRenderer {
             let ep = self.early_partitions;
             let mut any_pending = false;
 
-            for c in 0..MAX_CHANNELS {
+            for c in 0..N {
                 if self.is_lfe[c] {
                     continue;
                 }
@@ -1128,7 +1127,7 @@ impl HeadphoneSpatialRenderer {
                 self.delta_r_re.fill(0.0);
                 self.delta_r_im.fill(0.0);
 
-                for c in 0..MAX_CHANNELS {
+                for c in 0..N {
                     if self.is_lfe[c] {
                         continue;
                     }
@@ -1195,7 +1194,7 @@ impl HeadphoneSpatialRenderer {
         } else {
             self.early_out_l.fill(0.0);
             self.early_out_r.fill(0.0);
-            for c in 0..MAX_CHANNELS {
+            for c in 0..N {
                 let h_base = c * ch_stride;
                 let h_re = &self.hist_re[h_base..h_base + ch_stride];
                 let h_im = &self.hist_im[h_base..h_base + ch_stride];
@@ -1228,10 +1227,10 @@ impl HeadphoneSpatialRenderer {
         self.hist_head = (head + 1) % ring;
     }
 
-    /// 处理 12 路平面 7.1.4 扬声器输入，输出双耳立体声 `out_left` / `out_right`。
+    /// 处理 N 路平面扬声器输入（Atmos 为 7.1.4，立体声上混为 5.1），输出双耳立体声 `out_left` / `out_right`。
     pub fn process_channels(
         &mut self,
-        planes: &[&[f32]; MAX_CHANNELS],
+        planes: &[&[f32]; N],
         out_left: &mut [f32],
         out_right: &mut [f32],
         frames: usize,
@@ -1247,8 +1246,8 @@ impl HeadphoneSpatialRenderer {
                 let count = (frames - i).min(BLOCK - self.block_pos);
                 let pos = self.block_pos;
 
-                // 复制本段 12 路输入（LFE 施加低通）
-                for c in 0..MAX_CHANNELS {
+                // 复制本段各路输入（LFE 施加低通）
+                for c in 0..N {
                     let src = &planes[c][i..i + count];
                     let dst = &mut self.in_buf[c][pos..pos + count];
                     if self.is_lfe[c] {
@@ -1293,7 +1292,7 @@ impl HeadphoneSpatialRenderer {
                     let count = (chunk_len - rel).min(BLOCK - self.block_pos);
                     let pos = self.block_pos;
 
-                    for c in 0..MAX_CHANNELS {
+                    for c in 0..N {
                         let src = &planes[c][base + rel..base + rel + count];
                         let dst = &mut self.in_buf[c][pos..pos + count];
                         if self.is_lfe[c] {
@@ -1321,7 +1320,7 @@ impl HeadphoneSpatialRenderer {
                         out_left[base + rel + j] = self.direct_out_l[k] * g0 + self.early_out_l[k] * g1 + self.late_out_l[k] * g2;
                         out_right[base + rel + j] = self.direct_out_r[k] * g0 + self.early_out_r[k] * g1 + self.late_out_r[k] * g2;
                     }
-                    for c in 0..MAX_CHANNELS {
+                    for c in 0..N {
                         if self.is_lfe[c] {
                             continue;
                         }
@@ -1342,7 +1341,7 @@ impl HeadphoneSpatialRenderer {
                 }
 
                 // 在块外统一执行每声道动态分数延迟线，保证与原实现一致的 8 样本子块对齐与即时目标响应
-                for c in 0..MAX_CHANNELS {
+                for c in 0..N {
                     if self.is_lfe[c] {
                         continue;
                     }

@@ -9,4 +9,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 am-alac = { path = "../am-alac" }
+am-flac = { path = "../am-flac" }
 alac = { path = "../../vendor/alac" }

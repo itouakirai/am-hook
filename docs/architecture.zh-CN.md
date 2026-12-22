@@ -33,6 +33,7 @@ flowchart LR
 3. 预取 key（`skd://itunes.apple.com/P000000000/s1/e1`）下的分片（通常只有第一个，也可能更多）使用内嵌在 wasm 中的 AES-128-CBC 预取密钥，播放列表换成轨道 key 后，其余分片使用经 `/key` 获取的轨道密钥（兼容紧凑 `aes128cbc` 与传统 wrapper-lite 的 x86_64 白盒模板，均提取为 AES-128-CBC 密钥与 IV 后解密）。
 4. 分片用 Range 请求拉取，交给 Worker 池（每个 Worker 一个 `hook.wasm` 实例）原地解密；解密逻辑位于 `crates/am-mp4`。
 5. **播放**：浏览器支持原编码时，解密后的分片直接喂给 MSE。不支持 ALAC 但支持 FLAC-in-MP4 时，按需加载 `flac.wasm`，把 ALAC packet 无损转成 FLAC frame 并重新封装成较小的 fMP4 fragment。EC-3 在 MSE 支持时直接播放，否则由 `ec3/decode-worker.js` 按需加载 `joc.wasm` 内置的纯 Rust 无 FFmpeg E-AC-3 解码器，通过 Web Audio 播放 5.1/7.1 声道 PCM（不渲染 Atmos 对象）。开启 JOC 对象渲染时由 `joc/decode-worker.js` 将原始 E-AC-3 数据包直接送入 `joc.wasm`（`crates/joc-core`），一次性完成 E-AC-3 解码、受保护 EMDF 校验、JOC 16 对象重建与所选引擎渲染；有 AudioWorklet 时分片只拆成 syncframe 排队，按 `joc/output-worklet.js` 报回的播放进度逐帧渲染（只提前约 0.1 秒，空间声场的转头、走动等立刻听到），音频经 MessagePort 从 Worker 直接送到 AudioWorklet；否则每个约 15 秒的分片分批渲染、到一批排一批。Seek 时从目标前 64 个 syncframe 重新开始渲染（分片中更早的帧直接跳过，不解码）。拖动时直接定位到对应原始分片。
+   开启空间化立体声时，ALAC / AAC-LC 分片交给 `spatial/render-worker.js`（`spatial.wasm`，`crates/spatial-wasm`）：解码、重采样到 48 kHz、Scotty 上混为 5.1、Apple 耳机渲染、编码为 FLAC，边渲染边追加到 MSE，`<audio>` 的后台播放与无缝衔接不受影响。渲染有约 60 ms 的延迟与数秒的状态，`engine.rs` 用检查点与前瞻保证不论以什么顺序渲染分片，输出都首尾相接。
 6. **下载**：4 路并发拉取和解密，结果按原始偏移写入 OPFS 临时文件，完成后像参考下载器的 `DefragmentMP4` 那样转为 progressive MP4（`M4A ` ftyp，`moov` 位于媒体数据之前），再交给浏览器保存。不支持 OPFS 时退回内存 Blob。
 
 `hook.wasm` 会在解密后修复可确认的 ALAC 包尾错误（如歌曲 `1691044818`）：根据 init 中的轨道与 sample description，定位 PCM 完整的未压缩单声道／立体声包，将缺失或损坏的 3-bit `TYPE_END` 恢复为 `111`，解码器因此不再丢弃该帧；但这类包末尾 4 字节在 Apple 打包时已被覆盖（[AppleMusicDecrypt#136](https://github.com/WorldObservationLog/AppleMusicDecrypt/issues/136)），最后一个样本的原始数据不在文件中，修复无法还原它。修复不改变 sample 长度或 Range 偏移。下载时在设置中心默认关闭修复（保存的文件与 Apple 提供的逐字节相同，缺 END 标记的帧会被 FFmpeg 等丢弃），需要时可在设置中心开启；浏览器播放仍默认修复。「检测 ALAC」可以列出受影响的帧。压缩包、PCM 截断及没有足够尾部空间的包不做原地修复；转 FLAC 时仍保留可追加结束标记的兜底。
@@ -72,6 +73,7 @@ box 处理：FairPlay 元数据 box（`sinf`、`senc`、`saiz`、`saio`、`pssh`
 | ALAC 包尾修复与 ALAC 检测 | `alac-check.mjs`、`views/alac-check-dialog.mjs`、`flac/` | `crates/am-alac`、`crates/am-flac-wasm`（`analysis.rs`） |
 | 专辑区域检测 | `views/region-check-dialog.mjs`（入口在 `views/album.mjs`） | 只用 `/amp/v1/catalog`（`src/amp.rs`、`serverless/core.mjs`） |
 | ALAC 转 FLAC 与 EC-3 PCM 回退 | `flac/`、`ec3/`、`player/player.js` 中的引擎 | `crates/am-flac-wasm`、`crates/joc-core`（`eac3_dec`） |
+| 空间化立体声（ALAC / AAC-LC） | `spatial/`、`media/fmp4.js`、`player/player.js` 的 `SpatialTranscoder` | `crates/spatial-wasm`（分段时间线 `engine.rs`）、`crates/joc-core`（`apple/scotty.rs`、`apple/stereo.rs`）、`crates/am-flac` |
 | 全景声对象渲染（JOC） | `joc/`（Worker、AudioWorklet、声场界面、Galaxy Buds 头部跟踪 `galaxy-buds.mjs`、Rosella Studio2F 与 20 套 SADIE II PHRTF 预设 `rosella/*.personalized_headphone`、Apple 预设包 `apple/*.appleir`）、`player/player.js` 的 `JocEngine` / `JocLiveEngine` | `crates/joc-core`、`crates/joc-wasm` |
 | AutoMix 与交叉淡化 | `player/automix.js`（规划）、`player/player.js` 的 `Mixer` / `Voice` | — |
 | MV | `mv/`（播放列表、引擎、字幕）、`views/mv.mjs`、`media/` | `src/handlers.rs`（`/parse/mv*`、`/mv/*`）、`crates/am-media`（PlayReady、CENC/CBCS、合并、defrag、字幕） |
@@ -123,8 +125,9 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
                        automix.js：AutoMix 过渡规划
   decrypt/             歌曲解密：decrypt.js（m3u8 解析、Worker 池、模板、下载、OPFS）、hook-worker.js、hook.wasm
   media/               media-worker.js + media.wasm：PlayReady / Widevine、CENC/CBCS、合并与 defrag
-                       （MV、电台、AAC-LC 歌曲、歌曲下载）
+                       （MV、电台、AAC-LC 歌曲、歌曲下载）；fmp4.js：音频 fMP4 的解析与封装（flac/ 与 spatial/ 的 Worker 共用）
   flac/                ALAC 转 FLAC 的 Worker、flac.wasm、FLAC 初始化分段
+  spatial/             空间化立体声：渲染 Worker、spatial.wasm、scotty.bin（上混参数与转向表）
   ec3/                 EC-3 PCM 回退：解码 Worker（复用 joc.wasm 内置纯 Rust 无 FFmpeg E-AC-3 解码器）
   joc/                 全景声对象（JOC）：解码 Worker、joc.wasm、AudioWorklet 输出端、声场界面、rosella/（Studio2F 与 20 套 SADIE II PHRTF）、apple/（Apple 空间音频预设包）
   mv/                  MV 播放列表与选轨（hls.mjs）、播放与下载（engine.mjs）、CEA-608 与 WebVTT 字幕（webvtt.mjs）、电台 HLS（radio.mjs）、样式
@@ -137,12 +140,14 @@ web/                   浏览器应用：内嵌进二进制，地址为 /assets/
 crates/
   am-mp4/              ISOBMFF 解析、box 修补、FairPlay 白盒密钥提取与 AES-128-CBC 样本解密；内嵌预取密钥
   am-alac/             保守的 ALAC 包尾修复
+  am-flac/             FLAC 帧编码（am-flac-wasm 与 spatial-wasm 共用）
   am-wasm/             am-mp4 的浏览器 C ABI（-> web/decrypt/hook.wasm）
-  am-flac-wasm/        ALAC 解码与 FLAC 帧写入；ALAC 检测的 PCM 分析（-> web/flac/flac.wasm）
+  am-flac-wasm/        ALAC 无损转 FLAC；ALAC 检测的 PCM 分析（-> web/flac/flac.wasm）
   am-media/            浏览器媒体核心：PlayReady、Widevine、CENC/CBCS、字幕修复、MP4 合并与 defrag
   am-media-wasm/       am-media 的浏览器 C ABI（-> web/media/media.wasm）
-  joc-core/            无 FFmpeg E-AC-3 解码器、受保护 EMDF、JOC 对象重建、Speaker 2.0、Dolby Rosella 与 Apple 空间音频耳机渲染
+  joc-core/            无 FFmpeg E-AC-3 解码器、受保护 EMDF、JOC 对象重建、Speaker 2.0、Dolby Rosella 与 Apple 空间音频耳机渲染（含立体声的 Scotty 上混）
   joc-wasm/            joc-core 的浏览器 C ABI（-> web/joc/joc.wasm）
+  spatial-wasm/        空间化立体声：ALAC / AAC-LC 解码、重采样、分段时间线与 C ABI（-> web/spatial/spatial.wasm）
 serverless/            serverless 后端：core.mjs（对应 amp.rs 与 handlers.rs）、cloudflare.mjs（Worker 入口）
 api/handler.mjs        Vercel Edge Function 入口（目录名由 Vercel 规定）
 vendor/                生成 web/ 文件所用的第三方源码：alac（ALAC 解码器）、amll（歌词播放器打包入口）、cea608（hls.js 的解析器）

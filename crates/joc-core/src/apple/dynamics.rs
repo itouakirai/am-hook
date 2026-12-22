@@ -55,6 +55,7 @@ impl DynamicsBiquad {
     }
 }
 
+#[derive(Clone)]
 struct KWeighting {
     shelf: DynamicsBiquad,
     highpass: DynamicsBiquad,
@@ -86,6 +87,7 @@ impl KWeighting {
     }
 }
 
+#[derive(Clone)]
 struct AppleNormalizerCurve {
     coefficients: [[f32; 4]; 21],
 }
@@ -127,6 +129,7 @@ impl AppleNormalizerCurve {
     }
 }
 
+#[derive(Clone)]
 struct AppleNormalizerFrontEnd48 {
     left: KWeighting,
     right: KWeighting,
@@ -168,6 +171,7 @@ impl AppleNormalizerFrontEnd48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleNormalizerHistory48 {
     energy: [f32; 1001],
     counts: [f32; 1001],
@@ -267,6 +271,7 @@ impl AppleNormalizerHistory48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleNormalizerArbitration48 {
     median: [f32; 95],
     sorted: [f32; 96],
@@ -399,6 +404,7 @@ impl AppleNormalizerArbitration48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleNormalizerGainStage48 {
     curve: AppleNormalizerCurve,
     filter: DynamicsBiquad,
@@ -450,6 +456,7 @@ impl AppleNormalizerGainStage48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleLoudnessNormalizer48 {
     front: AppleNormalizerFrontEnd48,
     history: AppleNormalizerHistory48,
@@ -468,6 +475,7 @@ struct AppleLoudnessNormalizer48 {
 
 impl AppleLoudnessNormalizer48 {
     const LATENCY: usize = AppleNormalizerGainStage48::LATENCY;
+    const INITIAL_DB: f32 = -15.0;
 
     fn new(target_db: f32, ratio: f32) -> Result<Self> {
         let mut s = Self {
@@ -490,17 +498,22 @@ impl AppleLoudnessNormalizer48 {
     }
 
     fn reset(&mut self) {
+        self.reset_to(Self::INITIAL_DB);
+    }
+
+    /// 清空延迟线与检波状态，响度历史从 `initial_db` 开始（原生复位为 -15 dB）。
+    fn reset_to(&mut self, initial_db: f32) {
         self.front.reset();
-        self.history.reset(-15.0);
-        self.arbitration.reset(-15.0);
-        self.gain.reset(-15.0);
+        self.history.reset(initial_db);
+        self.arbitration.reset(initial_db);
+        self.gain.reset(initial_db);
         self.powers.fill(FRONT_END_INITIAL_POWER);
-        self.history_delay.fill(-15.0);
+        self.history_delay.fill(initial_db);
         self.power_cursor = 0;
         self.history_phase = 0;
         self.delay_cursor = 0;
         self.slow_phase = 0;
-        self.history_held = -15.0;
+        self.history_held = initial_db;
         self.transient_envelope = 0.0;
         self.previous_peak = 0.0;
     }
@@ -613,6 +626,7 @@ impl AppleLoudnessNormalizer48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleLimiterPeak48 {
     true_peak: bool,
     cursor: usize,
@@ -725,6 +739,7 @@ impl AppleLimiterPeak48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleLimiterMagnitude12 {
     a1: DynamicsBiquad,
     a2: DynamicsBiquad,
@@ -756,6 +771,7 @@ impl AppleLimiterMagnitude12 {
     }
 }
 
+#[derive(Clone)]
 struct AppleLimiterSidechain48 {
     magnitude: AppleLimiterMagnitude12,
     history: [f32; 32],
@@ -815,6 +831,7 @@ impl AppleLimiterSidechain48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleLimiterReleaseControl48 {
     sidechain: AppleLimiterSidechain48,
     power: [f32; 36],
@@ -876,6 +893,7 @@ impl AppleLimiterReleaseControl48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleLimiterTarget48 {
     window: Vec<f32>,
     cursor: usize,
@@ -939,6 +957,7 @@ impl AppleLimiterTarget48 {
     }
 }
 
+#[derive(Clone)]
 struct AppleControlFreakLimiter48 {
     peak: AppleLimiterPeak48,
     target: AppleLimiterTarget48,
@@ -1120,6 +1139,7 @@ impl AppleControlFreakLimiter48 {
 }
 
 /// 512 样本定长块驱动的耳机动态处理管线（0 dB 路由增益、响度归一化 + 真峰值限制）。
+#[derive(Clone)]
 pub struct HeadphoneDynamicsPipeline48 {
     normalizer: AppleLoudnessNormalizer48,
     limiter: AppleControlFreakLimiter48,
@@ -1150,7 +1170,16 @@ impl HeadphoneDynamicsPipeline48 {
     }
 
     pub fn reset(&mut self) {
-        self.normalizer.reset();
+        self.reset_to(AppleLoudnessNormalizer48::INITIAL_DB);
+    }
+
+    /// 同一首歌里拖动后重新开始：清空延迟线，但沿用已测得的响度，音量不会先跳变再慢慢恢复。
+    pub fn restart(&mut self) {
+        self.reset_to(self.normalizer.history.level());
+    }
+
+    fn reset_to(&mut self, initial_db: f32) {
+        self.normalizer.reset_to(initial_db);
         self.limiter.reset();
         self.cursor = 0;
         self.left.fill(0.0);

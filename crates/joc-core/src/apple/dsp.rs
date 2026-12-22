@@ -823,6 +823,27 @@ impl Biquad {
         })
     }
 
+    /// 直接给定系数（Scotty 分频的一阶节：`b2 = a2 = 0`）。
+    pub const fn from_coefficients(b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> Self {
+        Self { b0, b1, b2, a1, a2, z1: 0.0, z2: 0.0 }
+    }
+
+    /// RBJ 高架滤波器（斜率 S = 1）。
+    pub fn high_shelf(hz: f64, db: f64, rate: f64) -> Self {
+        let a = 10f64.powf(db / 40.0);
+        let w = 2.0 * PI_F64 * hz / rate;
+        let c = w.cos();
+        let beta = w.sin() * (2.0 * a).sqrt();
+        let a0 = (a + 1.0) - (a - 1.0) * c + beta;
+        Self::from_coefficients(
+            a * ((a + 1.0) + (a - 1.0) * c + beta) / a0,
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * c) / a0,
+            a * ((a + 1.0) + (a - 1.0) * c - beta) / a0,
+            2.0 * ((a - 1.0) - (a + 1.0) * c) / a0,
+            ((a + 1.0) - (a - 1.0) * c - beta) / a0,
+        )
+    }
+
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         let xd = f64::from(x);

@@ -73,6 +73,13 @@ async function openContext(browser, { width = 1280, height = 900, colorScheme = 
       const rosellaGroup = page.getByRole('radiogroup', { name: 'Rosella 距离档位' });
       const rosellaImport = page.getByRole('button', { name: '导入模型' });
       const applePresetSelect = page.getByRole('combobox', { name: 'Apple 耳机预设' });
+      // 空间化立体声与全景声的渲染方式无关，开启后显示共用的预设
+      const stereo = page.getByRole('radiogroup', { name: '空间化立体声' });
+      assert.equal(await stereo.getByRole('radio', { name: '关闭' }).getAttribute('aria-checked'), 'true');
+      await stereo.getByRole('radio', { name: '开启' }).click();
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('am-hook:settings')).joc.stereo), true);
+      assert.equal(await applePresetSelect.isVisible(), true);
+      await stereo.getByRole('radio', { name: '关闭' }).click();
       assert.equal(await page.getByRole('radio', { name: '双耳 (SADIE II)', exact: true }).count(), 0);
       await page.getByRole('radio', { name: 'Dolby Rosella', exact: true }).click();
       assert.equal(await rosellaGroup.isVisible(), true);

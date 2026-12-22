@@ -6,6 +6,7 @@
  *      后逐段喂给 SourceBuffer。只缓冲当前位置之后 ~45s，拖动时直接定位到对应 segment。
  *   2. EC-3 回退：原生 MSE 不可用时，按需加载内置纯 Rust E-AC-3 解码器（joc.wasm），解码为 5.1/7.1 PCM。
  *   3. ALAC 回退：浏览器不支持 ALAC 时转为 FLAC-in-MP4 后交给 MSE。
+ *   4. 空间化立体声（设置中开启时最先尝试）：ALAC / 立体声 AAC 在 Worker 里提前渲染为耳机空间音频，编码为 FLAC 交给 MSE。
  */
 (function (global) {
   'use strict';
@@ -86,10 +87,10 @@
 
   /**
    * JOC 对象渲染（E-AC-3 Dolby Atmos，见 joc/decode-worker.js）的设置：
-   * { mode: off / speaker / rosella / apple, gain（dB）, rosellaModel, rosellaProfile, rosellaCustomName, rosellaRev, applePreset }。
+   * { mode: off / speaker / rosella / apple, gain（dB）, rosellaModel, rosellaProfile, rosellaCustomName, rosellaRev, applePreset, stereo（空间化立体声）}。
    * app.mjs 用 useJocSettings 接上 prefs.mjs 的 'joc' 分组（{ get, set, rosellaPhrtf }）；没有接上时（如 Node 测试）按关闭处理
    */
-  const JOC_OFF = { mode: 'off', gain: 0, rosellaModel: 'builtin', rosellaProfile: 'mid', rosellaCustomName: '', rosellaRev: 0, applePreset: 'General' };
+  const JOC_OFF = { mode: 'off', gain: 0, rosellaModel: 'builtin', rosellaProfile: 'mid', rosellaCustomName: '', rosellaRev: 0, applePreset: 'General', stereo: false };
   const ROSELLA_MODELS = ['builtin', 'D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'];
   const ROSELLA_PROFILES = ['near', 'mid', 'far'];
   let jocStore = null;
@@ -158,6 +159,28 @@
 
   function detectMode(codecs) {
     return detectModes(codecs)[0] || null;
+  }
+
+  /**
+   * 空间化立体声：ALAC 与 AAC-LC 立体声曲目按设置上混为 5.1，再用 Apple 耳机空间音频渲染（spatial/render-worker.js）。
+   * 全景声与它的双耳、缩混版本本身就是空间音频混音，不再处理；HE-AAC 没有内置解码，走原来的方式
+   */
+  function canSpatialize(item) {
+    if (!/^(alac|mp4a\.40\.2)$/i.test(String(item.codecs)) || isSpatialItem(item)) return false;
+    const MS = global.ManagedMediaSource || global.MediaSource;
+    return !!(MS && MS.isTypeSupported && MS.isTypeSupported(mimeFor('flac')) && global.Worker && global.WebAssembly
+      && global.AmDecrypt && global.AmDecrypt.supported());
+  }
+
+  /** 某首歌可尝试的播放方式：开启空间化立体声时在编码本身的方式（detectModes）之前先试它 */
+  function itemModes(item) {
+    const modes = detectModes(item.codecs);
+    return modes.length && jocSettings().stereo && canSpatialize(item) ? ['spatial', ...modes] : modes;
+  }
+
+  /** 空间化立体声的设置；变了就要重新渲染 */
+  function stereoKey(joc = jocSettings()) {
+    return joc.stereo ? joc.applePreset || 'General' : '';
   }
 
   /** 界面文案（i18n.js）；未加载时直接返回 key */
@@ -250,7 +273,9 @@
       const list = playable.filter((v) => variantKind(v) === kind && (!maxRate || sampleRate(v) <= maxRate));
       if (!list.length) continue;
       // 同类取最高：ALAC 按采样率与位深，其余按码率
-      const rank = (v) => (kind === 'alac' ? sampleRate(v) * 100 + (v.bit_depth || 0) : v.bandwidth || 0);
+      // 空间化立体声的输出固定为 48 kHz，更高的采样率只是多花流量：有 48 kHz 以下的就用它
+      const wasted = (v) => jocSettings().stereo && sampleRate(v) > 48000 && canSpatialize(v);
+      const rank = (v) => (kind === 'alac' ? (wasted(v) ? -sampleRate(v) : sampleRate(v) * 100 + (v.bit_depth || 0)) : v.bandwidth || 0);
       return list.reduce((best, v) => (rank(v) > rank(best) ? v : best));
     }
     return sortVariants(playable)[0];
@@ -504,6 +529,9 @@
       };
     }
 
+    open(buf) { return this.run('open', buf); }
+    segment(buf) { return this.run('transcode', buf); }
+
     run(op, buf) {
       // 销毁后 Worker 可能已交给别的曲目，不能再向它发消息
       if (!this.worker) return Promise.reject(new DOMException('stale', 'AbortError'));
@@ -533,6 +561,135 @@
       }, 30000);
       idleFlacWorkers.push(worker);
     }
+  }
+
+  /** 立体声空间渲染的 Worker：当前曲目与接续的下一首共用一个，渲染状态才能延续过去；没有曲目使用 30 秒后终止 */
+  class SpatialHost {
+    constructor() {
+      this.worker = new Worker('/assets/spatial/render-worker.js');
+      this.users = 0;
+      this.seq = 0;
+      this.jobs = new Map();
+      this.worker.onmessage = ({ data }) => {
+        const job = this.jobs.get(data.id);
+        if (!job) return;
+        if (data.part) { job.part(data.part); return; }
+        this.jobs.delete(data.id);
+        if (data.ok) job.done(data.result);
+        else job.fail(new Error(data.error));
+      };
+      this.worker.onerror = (event) => {
+        const { jobs } = this;
+        this.jobs = new Map();
+        this.broken = true;
+        for (const job of jobs.values()) job.fail(new Error(event.message || 'Spatial Worker failed'));
+      };
+    }
+
+    static claim() {
+      const host = SpatialHost.idle.pop() || new SpatialHost();
+      clearTimeout(host.timer);
+      return host;
+    }
+
+    release() {
+      if (--this.users > 0) return;
+      if (this.broken || SpatialHost.idle.length >= 2) { this.worker.terminate(); return; }
+      SpatialHost.idle.push(this);
+      this.timer = setTimeout(() => {
+        SpatialHost.idle.splice(SpatialHost.idle.indexOf(this), 1);
+        this.worker.terminate();
+      }, 30000);
+    }
+
+    post(message, job) {
+      const id = ++this.seq;
+      this.jobs.set(id, job);
+      this.worker.postMessage({ ...message, id }, [message.buf]);
+      return id;
+    }
+
+    cancel(id) {
+      if (this.jobs.delete(id)) this.worker.postMessage({ op: 'cancel', id });
+    }
+  }
+  SpatialHost.idle = [];
+  SpatialHost.tracks = 0;
+
+  /**
+   * 一首歌的空间化立体声渲染，接口与 FlacTranscoder 相同。previous 为正在播放的上一首（无缝接续时）。
+   * segment 在第一个 fMP4 分段渲染好时就返回，其余的陆续追加到同一个数组：more 为等待下一次追加的 Promise，全部完成后为 null
+   */
+  class SpatialTranscoder {
+    constructor(previous) {
+      this.preset = jocSettings().applePreset || 'General';
+      const shared = previous instanceof SpatialTranscoder && previous.host && !previous.host.broken && previous.preset === this.preset;
+      this.host = shared ? previous.host : SpatialHost.claim();
+      this.host.users++;
+      this.track = ++SpatialHost.tracks;
+      this.previous = shared ? previous.track : 0;
+      /** 进行中的任务：编号 → 取消 */
+      this.running = new Map();
+    }
+
+    /** 交给 Worker 一个任务，返回取消它的函数（已完成时无作用） */
+    start(message, { part, done, fail }) {
+      const { host, running } = this;
+      const id = host.post({ ...message, track: this.track }, {
+        part,
+        done: (value) => { running.delete(id); done(value); },
+        fail: (err) => { running.delete(id); fail(err); },
+      });
+      const cancel = () => {
+        if (!running.delete(id)) return;
+        host.cancel(id);
+        fail(new DOMException('stale', 'AbortError'));
+      };
+      running.set(id, cancel);
+      return cancel;
+    }
+
+    open(buf) {
+      return new Promise((done, fail) => {
+        this.start({ op: 'open', preset: this.preset, previous: this.previous, buf }, { done, fail });
+      });
+    }
+
+    async segment(buf, { last = false, signal } = {}) {
+      const queue = [];
+      let wake;
+      let fail;
+      const wait = () => {
+        queue.more = new Promise((resolve, reject) => { wake = resolve; fail = reject; });
+        queue.more.catch(() => {}); // 没有人在等时失败不算未处理的异常，下次取用时再抛出
+      };
+      wait();
+      const cancel = this.start({ op: 'render', last, buf }, {
+        part: (part) => { queue.push(part); const resolve = wake; wait(); resolve(); },
+        done: () => { queue.more = null; wake(); },
+        fail: (err) => fail(err),
+      });
+      if (signal) signal.addEventListener('abort', cancel, { once: true });
+      while (!queue.length && queue.more) await queue.more;
+      return queue;
+    }
+
+    destroy() {
+      const { host } = this;
+      if (!host) return;
+      for (const cancel of [...this.running.values()]) cancel();
+      this.host = null;
+      host.worker.postMessage({ op: 'close', track: this.track });
+      host.release();
+    }
+  }
+
+  SpatialTranscoder.idle = SpatialHost.idle;
+
+  /** <audio> 播放方式对应的转换：mse 不需要，flac 为 ALAC 无损转码，spatial 为空间化立体声 */
+  function createTranscoder(mode, previous = null) {
+    if (mode === 'spatial') return new SpatialTranscoder(previous);
+    return mode === 'flac' ? new FlacTranscoder() : null;
   }
 
   class Ec3Decoder {
@@ -1421,8 +1578,8 @@
       this.gaveUp = false;
     }
 
-    /** m3u8Url：Apple CDN 上的原始 media m3u8 */
-    async load(m3u8Url, codecs, onError, transcode = false) {
+    /** m3u8Url：Apple CDN 上的原始 media m3u8；mode 为 mse / flac / spatial */
+    async load(m3u8Url, codecs, onError, mode = 'mse') {
       const gen = ++this.generation;
       this.destroy(false);
       this.onError = onError;
@@ -1432,8 +1589,8 @@
       this.playlist = playlist;
       this.base = 0;
       this.trackId = ++this.trackSerial;
-      this.mime = mimeFor(transcode ? 'flac' : codecs);
-      if (transcode) this.transcoder = new FlacTranscoder();
+      this.mime = mimeFor(mode === 'mse' ? codecs : 'flac');
+      this.transcoder = createTranscoder(mode);
 
       const MS = global.ManagedMediaSource || global.MediaSource;
       const ms = new MS();
@@ -1551,16 +1708,15 @@
       const serial = ++this.nextSerial;
       const gen = this.generation;
       this.dropNext();
-      if (!item || !this.sb || (item.mode !== 'mse' && item.mode !== 'flac')) return false;
-      const transcode = item.mode === 'flac';
-      const mime = mimeFor(transcode ? 'flac' : item.codecs);
+      if (!item || !this.sb || !isElementMode(item.mode)) return false;
+      const mime = mimeFor(item.mode === 'mse' ? item.codecs : 'flac');
       if (mime !== this.mime && typeof this.sb.changeType !== 'function') return false;
       const playlist = await global.AmDecrypt.openTrack(item.m3u8Url, this.controller.signal);
       if (gen !== this.generation || serial !== this.nextSerial) return false;
       this.next = {
         item, playlist, mime,
         trackId: ++this.trackSerial,
-        transcoder: transcode ? new FlacTranscoder() : null,
+        transcoder: createTranscoder(item.mode, this.transcoder),
         base: null,
         initBuf: null,
         appendedSegments: new Set(),
@@ -1621,7 +1777,10 @@
       let buf = await track.playlist.load(range, signal);
       signal.throwIfAborted();
       if (gen !== this.generation) throw new DOMException('stale', 'AbortError');
-      if (track.transcoder) buf = await track.transcoder.run(range.init ? 'open' : 'transcode', buf);
+      if (track.transcoder) {
+        const last = range === track.playlist.segments[track.playlist.segments.length - 1];
+        buf = await (range.init ? track.transcoder.open(buf) : track.transcoder.segment(buf, { last, signal }));
+      }
       signal.throwIfAborted();
       if (gen !== this.generation) throw new DOMException('stale', 'AbortError');
       return buf;
@@ -1686,6 +1845,13 @@
       if (!this.flacByteRate) return FLAC_AHEAD_SECONDS;
       const seconds = FLAC_BUFFER_BYTES / this.flacByteRate - FLAC_BEHIND_SECONDS - 1 - (segment ? segment.duration : 0);
       return Math.min(FLAC_AHEAD_SECONDS, Math.max(FLAC_MIN_AHEAD_SECONDS, seconds));
+    }
+
+    /** 记下转码输出的字节率（flacAhead 用），取峰值：码率高的段落也不能让窗口超出配额 */
+    noteRate(queue, seconds) {
+      if (!(seconds > 0)) return;
+      const bytes = queue.reduce((sum, buf) => sum + buf.byteLength, queue.bytes || 0);
+      this.flacByteRate = Math.max(this.flacByteRate, bytes / seconds);
     }
 
     ready(i, track = this) {
@@ -1794,15 +1960,21 @@
             queue = await this.fetchRange(segments[target], gen, signal, track);
             if (stale()) throw new DOMException('stale seek', 'AbortError');
             track.pendingSegments.set(target, queue);
-            // 取峰值：码率高的段落也不能让窗口超出配额
-            const seconds = segments[target].duration;
-            if (seconds > 0) {
-              const rate = queue.reduce((sum, buf) => sum + buf.byteLength, 0) / seconds;
-              this.flacByteRate = Math.max(this.flacByteRate, rate);
-            }
+            queue.bytes = 0;
+            if (!queue.more) this.noteRate(queue, segments[target].duration);
           }
-          while (queue.length) {
+          // 空间化立体声边渲染边交付（more）：第一小段就绪即追加，不必等整段渲染完
+          while (queue.length || queue.more) {
             if (stale()) throw new DOMException('stale seek', 'AbortError');
+            if (!queue.length) {
+              try {
+                await queue.more;
+              } catch (err) {
+                track.pendingSegments.delete(target);
+                throw err;
+              }
+              continue;
+            }
             // 先主动淘汰已播部分：等到 QuotaExceededError 时，浏览器已经从缓冲末尾删过未播的数据
             await this.evict(gen, 1);
             if (stale()) throw new DOMException('stale seek', 'AbortError');
@@ -1822,9 +1994,10 @@
               }
             }
             if (stale()) throw new DOMException('stale seek', 'AbortError');
-            queue.shift();
+            queue.bytes += queue.shift().byteLength;
           }
-          if (!queue.length) {
+          if (!queue.length && !queue.more) {
+            this.noteRate(queue, segments[target].duration);
             track.pendingSegments.delete(target);
             track.appendedSegments.add(target);
           }
@@ -1923,8 +2096,11 @@
 
   /* ---------- 歌曲之间的过渡（AutoMix / 交叉淡化）：两首歌同时播放一段，按 automix.js 的规划调节各自的音量 ---------- */
 
-  /** <audio> 播放的方式（MSE、ALAC → FLAC）；其余是 PCM 引擎（EC-3、JOC） */
-  function isElementMode(mode) { return mode === 'mse' || mode === 'flac'; }
+  /** <audio> 播放的方式（MSE、ALAC → FLAC、空间化立体声）；其余是 PCM 引擎（EC-3、JOC） */
+  function isElementMode(mode) { return mode === 'mse' || mode === 'flac' || mode === 'spatial'; }
+
+  /** 当前曲目作为 <audio> 播放时的方式（算音量用）：只有空间化立体声与其他不同 */
+  function elementModeOf(item) { return item && item.mode === 'spatial' ? 'spatial' : 'mse'; }
 
   /** 提前多久（秒，上一首的时间）开始准备下一首：打开 m3u8、取 key 与开头的分段，停在开始播放的位置 */
   const PREROLL_LEAD = 25;
@@ -2066,7 +2242,7 @@
       ])
         .then(([item, a, b]) => {
           if (serial !== this.serial) return;
-          const modes = detectModes(item.codecs);
+          const modes = itemModes(item);
           if (!modes.length) { this.fallback(entry); return; }
           const inputs = {
             a, b,
@@ -2477,8 +2653,8 @@
       if (icon) icon.removeAttribute('title');
       const label = icon ? icon.getAttribute('aria-label') : this.modeText();
       // JOC 渲染时图标后面注明，否则看不出没有走浏览器自己的解码
-      const joc = isJocMode(c.mode)
-        ? t(c.mode === 'apple' ? 'player.jocBadgeApple'
+      const joc = isJocMode(c.mode) || c.mode === 'spatial'
+        ? t(c.mode === 'apple' || c.mode === 'spatial' ? 'player.jocBadgeApple'
           : c.mode === 'rosella' ? 'player.jocBadgeRosella' : 'player.jocBadgeSpeaker')
         : '';
       badge.replaceChildren(icon || label, ...(joc ? [el(doc, 'span', 'player-mode-joc', joc)] : []));
@@ -2501,6 +2677,10 @@
       }
       if (c.mode === 'joc2') return `E-AC-3 → ${t('player.jocSpeaker')}`;
       if (c.mode === 'flac') return 'ALAC → FLAC';
+      if (c.mode === 'spatial') {
+        const { transcoder } = this.mse;
+        return `${codecName(c.codecs)} → ${t('player.jocApple', { preset: (transcoder && transcoder.preset) || jocSettings().applePreset })}`;
+      }
       if (c.mode === 'ec3') {
         const channels = this.pcm && this.pcm.channels;
         return `E-AC-3 → ${channels ? t('player.pcmChannels', { n: channels - 1 }) : t('player.pcmMode')}`;
@@ -2528,19 +2708,24 @@
       const fallbackNote = this.jocFallback === 'apple'
         ? t('player.jocAppleFallback')
         : this.jocFallback === 'rosella'
-          ? t('player.jocRosellaFallback') : '';
+          ? t('player.jocRosellaFallback')
+          : this.jocFallback === 'spatial' ? t('player.stereoFallback') : '';
       const note = joc
         ? [
           t(c.mode === 'apple' ? 'player.jocAppleNotice' : c.mode === 'rosella' ? 'player.jocRosellaNotice' : 'player.jocNotice'),
           fallbackNote,
         ].filter(Boolean).join(' ')
-        : t(c.mode === 'ec3' ? 'player.pcmNotice' : c.mode === 'flac' ? 'player.flacNotice' : 'player.mseNotice');
+        : [
+          t(c.mode === 'ec3' ? 'player.pcmNotice' : c.mode === 'spatial' ? 'player.stereoNotice' : c.mode === 'flac' ? 'player.flacNotice' : 'player.mseNotice'),
+          fallbackNote,
+        ].filter(Boolean).join(' ');
       const list = el(doc, 'div', 'quality-panel-list');
       panel.replaceChildren(
         el(doc, 'div', 'quality-panel-head', qualityIcon(c.badge, doc), el(doc, 'span', 'quality-panel-label', c.label || codecName(c.codecs))),
         el(doc, 'dl', 'quality-panel-specs', ...rows.flatMap(([key, value]) => [el(doc, 'dt', '', key), el(doc, 'dd', '', value)])),
         el(doc, 'p', 'quality-panel-note', note),
         ...(isEc3(c.codecs) && jocStore ? this.jocSwitch(doc) : []),
+        ...(jocStore && canSpatialize(c) ? this.stereoSwitch(doc) : []),
         el(doc, 'h3', 'quality-panel-heading', t('player.qualities')),
         list);
       const state = this.variantsOf(c);
@@ -2671,6 +2856,26 @@
       return items;
     }
 
+    /** 音质详情里的空间化立体声开关（ALAC / 立体声 AAC 曲目）：关闭 / General / Movie，预设与全景声的 Apple 空间音频共用 */
+    stereoSwitch(doc) {
+      const current = stereoKey() || 'off';
+      const group = el(doc, 'div', 'quality-panel-joc');
+      group.setAttribute('role', 'radiogroup');
+      group.setAttribute('aria-label', t('set.stereoSpatial'));
+      for (const value of ['off', 'General', 'Movie']) {
+        const button = el(doc, 'button', 'quality-panel-joc-option', value === 'off' ? t('set.joc.off') : value);
+        button.type = 'button';
+        button.setAttribute('role', 'radio');
+        button.setAttribute('aria-checked', String(current === value));
+        button.addEventListener('click', () => {
+          if ((stereoKey() || 'off') === value) return;
+          jocStore.set(value === 'off' ? { stereo: false } : { stereo: true, applePreset: value });
+        });
+        group.append(button);
+      }
+      return [el(doc, 'h3', 'quality-panel-heading', t('set.stereoSpatial')), group];
+    }
+
     /** 声场界面用：正在用 JOC 播放时的引擎（JocLiveEngine，live 为 true 时低延迟）；否则为 null */
     spatialEngine() { return this.pcm instanceof JocEngine ? this.pcm : null; }
     /** 声场界面用：读取与修改当前 JOC 渲染引擎及预设（实时 A/B 对比） */
@@ -2713,6 +2918,8 @@
       const joc = jocSettings();
       const previous = this.jocMode;
       this.jocMode = joc.mode;
+      const stereoChanged = this.stereoKey !== stereoKey(joc);
+      this.stereoKey = stereoKey(joc);
       this.applyVolume();
       this.jocListeners.forEach((fn) => fn(joc));
       if (!c) return;
@@ -2750,7 +2957,13 @@
           if (this.transport().paused) this.jocStale = true;
           else { this.replay(); return; }
         }
+      } else if (stereoChanged && canSpatialize(c)) {
+        // 空间化立体声的开关或预设变了：从当前位置按新设置重新渲染
+        if (this.transport().paused && !this.attempting) this.jocStale = true;
+        else { this.replay(); return; }
       }
+      // 当前曲目不受影响，已经准备好的下一首要按新设置重新准备
+      if (stereoChanged) this.playbackChanged();
       this.renderMode();
     }
 
@@ -2829,7 +3042,7 @@
      */
     applyVolume() {
       const c = this.current;
-      this.audio.volume = Math.min(1, Math.max(0, this.baseGain(c, 'mse') * elementMixGain(this.mixGain)));
+      this.audio.volume = Math.min(1, Math.max(0, this.baseGain(c, elementModeOf(c)) * elementMixGain(this.mixGain)));
       if (this.pcm) {
         const param = this.pcm.gain.gain;
         if (param.cancelScheduledValues && this.pcm.context) param.cancelScheduledValues(this.pcm.context.currentTime);
@@ -2838,10 +3051,15 @@
       this.mixer.volumeChanged();
     }
 
-    /** 某首歌的基础音量（不含过渡的增益）：PCM 为滑块的值，<audio> 播放非空间音频（ALAC / 立体声 AAC）时再乘补偿 */
+    /**
+     * 某首歌的基础音量（不含过渡的增益）：PCM 为滑块的值，<audio> 播放非空间音频（ALAC / 立体声 AAC）时再乘补偿。
+     * 空间化立体声与全景声的 Apple 渲染经同样的响度处理，不需要补偿，只跟随渲染的输出衰减
+     */
     baseGain(item, mode) {
       if (isPcmMode(mode)) return this.volume;
-      const db = item && !isSpatialItem(item) ? Number(jocSettings().stereoGain) || 0 : 0;
+      const joc = jocSettings();
+      const db = mode === 'spatial' ? (joc.mode === 'off' ? 0 : Number(joc.gain) || 0)
+        : item && !isSpatialItem(item) ? Number(joc.stereoGain) || 0 : 0;
       return this.volume * 10 ** (Math.min(0, db) / 20);
     }
 
@@ -2854,7 +3072,7 @@
         param.cancelScheduledValues(this.pcm.context.currentTime);
         param.setTargetAtTime(this.volume * gain, this.pcm.context.currentTime, 0.012);
       } else {
-        this.audio.volume = Math.min(1, Math.max(0, this.baseGain(c, 'mse') * elementMixGain(gain)));
+        this.audio.volume = Math.min(1, Math.max(0, this.baseGain(c, elementModeOf(c)) * elementMixGain(gain)));
       }
     }
 
@@ -4131,8 +4349,7 @@
       resolveEntry(entry)
         .then((item) => {
           if (serial !== this.nextSerial) return null;
-          const mode = detectMode(item.codecs);
-          return this.mse.setNext({ ...item, mode });
+          return this.mse.setNext({ ...item, mode: itemModes(item)[0] });
         })
         .then((chained) => { if (serial === this.nextSerial && !chained) giveUp(); })
         .catch((err) => {
@@ -4156,6 +4373,7 @@
       this.nextEntry = null;
       this.queueSerial++;
       this.pendingTrack = null;
+      this.jocFallback = '';
       this.current = { ...item, duration: this.mse.playlist.duration };
       this.applyVolume();
       this.showError('');
@@ -4194,9 +4412,10 @@
     async start(item, { force = false } = {}) {
       if (!force && this.current && this.current.id === item.id) { this.toggle(); return; }
       this.jocMode = jocSettings().mode;
+      this.stereoKey = stereoKey();
       this.jocStale = false;
       this.jocFallback = '';
-      const modes = detectModes(item.codecs);
+      const modes = itemModes(item);
       if (!modes.length) {
         this.showError(() => t('player.errorCodec', { codecs: item.codecs, hint: fallbackHint() }));
         return;
@@ -4241,7 +4460,7 @@
           }
           lastError = err;
           // 耳机空间音频不可用时退回下一种渲染方式，音质详情里说明原因
-          if (mode === 'rosella' || mode === 'apple') this.jocFallback = mode;
+          if (mode === 'rosella' || mode === 'apple' || mode === 'spatial') this.jocFallback = mode;
           console.warn(`[am-hook] ${mode} 播放失败，尝试下一种方式`, err);
         }
       }
@@ -4320,7 +4539,7 @@
       }
       this.mse.onRecover = () => this.showError('');
       this.mse.onRetry = () => this.renderError();
-      await this.mse.load(item.m3u8Url, item.codecs, (err) => this.showError(err.message || String(err)), mode === 'flac');
+      await this.mse.load(item.m3u8Url, item.codecs, (err) => this.showError(err.message || String(err)), mode);
       if (token !== this.playToken) return;
       this.current.duration = this.mse.playlist ? this.mse.playlist.duration : 0;
       if (resumeAt > 0) this.audio.currentTime = resumeAt;
@@ -4354,7 +4573,7 @@
       mse.onRecover = current(() => this.showError(''));
       mse.onRetry = current(() => this.renderError());
       try {
-        await mse.load(item.m3u8Url, item.codecs, current((err) => this.showError(err.message || String(err))), mode === 'flac');
+        await mse.load(item.m3u8Url, item.codecs, current((err) => this.showError(err.message || String(err))), mode);
         if (!mse.playlist) throw new DOMException('stale', 'AbortError');
         if (at > 0) audio.currentTime = at;
       } catch (err) {
@@ -4401,6 +4620,8 @@
         (jocSettings().mode === 'rosella' && mode !== 'rosella') ||
         (jocSettings().mode === 'apple' && mode !== 'apple')
       ) ? jocSettings().mode : '';
+      if (mode !== 'spatial' && itemModes(item)[0] === 'spatial') this.jocFallback = 'spatial';
+      this.stereoKey = stereoKey();
       this.current = { ...item, mode, duration: voice.duration };
       this.applyVolume();
       this.showError('');
@@ -4590,7 +4811,7 @@
     }
   }
 
-  const api = { AmPlayer, Marquee, artistNodes, qualityBadge, qualityIcon, segmentAt, formatTime, detectMode, detectModes, mimeFor, useJocSettings, usePlaybackSettings, validateRosella };
-  if (typeof module !== 'undefined' && module.exports) module.exports = { ...api, MseEngine, PcmEngine, JocEngine, JocLiveEngine, Mixer, Voice, sortVariants, pickPlayable };
+  const api = { AmPlayer, Marquee, artistNodes, qualityBadge, qualityIcon, segmentAt, formatTime, detectMode, detectModes, itemModes, mimeFor, useJocSettings, usePlaybackSettings, validateRosella };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { ...api, MseEngine, PcmEngine, JocEngine, JocLiveEngine, Mixer, Voice, sortVariants, pickPlayable, SpatialTranscoder };
   else global.AmHook = api;
 })(typeof window !== 'undefined' ? window : globalThis);

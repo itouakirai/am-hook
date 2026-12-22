@@ -121,6 +121,12 @@ pub static ASSETS: &[Asset] = &[
     asset!("flac/transcode-worker.js"),
     asset!("flac/flac.wasm"),
     asset!("flac/init.bin"),
+    // 音频 fMP4 的解析与封装（转码与空间渲染的 Worker 共用）
+    asset!("media/fmp4.js"),
+    // 空间化立体声：ALAC / AAC-LC -> Scotty 5.1 上混 -> Apple 耳机渲染 -> FLAC（crates/spatial-wasm），预设包与 JOC 共用
+    asset!("spatial/render-worker.js"),
+    asset!("spatial/spatial.wasm"),
+    asset!("spatial/scotty.bin"),
     // EC-3 解码为 PCM（复用纯 Rust 无 FFmpeg 的 joc.wasm）
     asset!("ec3/decode-worker.js"),
     // JOC 对象渲染（E-AC-3 Dolby Atmos -> Speaker 2.0 / Dolby Rosella / Apple 空间音频）：

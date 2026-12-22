@@ -152,7 +152,7 @@ export const OPTIONS = {
     rosellaModel: ['builtin', 'D1', 'D2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'H19', 'H20'],
     // Dolby Rosella 距离档位（对应模型内的 Near / Mid / Far 房间耦合参数）
     rosellaProfile: ['near', 'mid', 'far'],
-    // Apple 空间音频的耳机脉冲响应预设（仅用于 Atmos E-AC-3）
+    // Apple 空间音频的耳机脉冲响应预设（Atmos E-AC-3 与空间化立体声共用）
     applePreset: ['General', 'Movie'],
   },
 };
@@ -252,6 +252,8 @@ export const DEFAULTS = {
     // 自定义模型变更计数，供播放器判断是否需要重新打开渲染器
     rosellaRev: 0,
     applePreset: 'General',
+    // 空间化立体声：ALAC / 立体声 AAC 上混为 5.1 后用 Apple 耳机空间音频渲染（player.js 的 spatial 方式）
+    stereo: false,
     // 非空间音频（ALAC / 立体声 AAC）的音量补偿（dB，-20–0）：全景声及其双耳、缩混版本通常比立体声母带小声，
     // 调低立体声让切歌时音量接近
     stereoGain: 0,
@@ -306,6 +308,7 @@ function clean(section, raw) {
       rosellaCustomName: typeof r.rosellaCustomName === 'string' ? r.rosellaCustomName.trim().slice(0, 120) : d.rosellaCustomName,
       rosellaRev: int(r.rosellaRev, 0, 1e9, d.rosellaRev),
       applePreset: oneOf(r.applePreset, OPTIONS.joc.applePreset, d.applePreset),
+      stereo: bool(r.stereo, d.stereo),
       stereoGain: int(r.stereoGain, -20, 0, d.stereoGain),
     };
   }
